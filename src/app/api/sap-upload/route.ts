@@ -201,8 +201,15 @@ async function handleRadarUpload(
   // sus días y la serie diaria es la real. De paso, la "primera compra" del
   // perfil Admin pasa a ser la fecha real y no el último día del mes.
   //
-  // Si un export repitiera cliente+material+día gana la última fila: no se
-  // suma, porque sería el mismo dato dos veces.
+  // Las filas que caen en la misma llave se SUMAN, nunca se descartan
+  // (DIENN, 07-12-2026: "debe sumar la venta diaria sin descartar"). Pasa en
+  // dos casos reales:
+  //   - Harina PAN tiene dos materiales (H187 de 1 kg y H439 de 2 kg) y el
+  //     radar no trae variant_id, así que los dos comparten llave. Antes ganaba
+  //     la última fila y se perdía la otra presentación: 88 cliente-día y
+  //     105.961 kg de agosto–septiembre.
+  //   - Un cliente Mixto trae dos filas el mismo día (una por grupo de
+  //     vendedores): son dos ventas distintas.
   const byDay = new Map<string, (typeof sellInRows)[number]>();
   let cerosOmitidos = 0;
   let devoluciones = 0;
@@ -219,7 +226,10 @@ async function handleRadarUpload(
     // el dashboard quedaba por ENCIMA del reporte, justo en el monto devuelto,
     // y no había forma de notarlo: el reporte no vuelve a mencionar la fila.
     if (r.quantity_kg < 0) devoluciones++;
-    byDay.set(dedupeKey(r.location_id, r.product_id, r.variant_id, r.date_of_sale), r);
+    const key = dedupeKey(r.location_id, r.product_id, r.variant_id, r.date_of_sale);
+    const previa = byDay.get(key);
+    if (previa) previa.quantity_kg += r.quantity_kg;
+    else byDay.set(key, { ...r });
   }
   const filasNuevas = [...byDay.values()];
 
