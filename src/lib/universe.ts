@@ -1,5 +1,7 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
+import { cache } from "react";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
+import { getSellInFilas } from "@/lib/sell-in";
 import { LOCATION_COLUMNS, LOCATION_COLUMNS_COMPLETO } from "@/lib/location-columns";
 import type { Location } from "@/types";
 
@@ -55,7 +57,11 @@ import { esFueraDeCartera as _esFueraDeCartera } from "@/lib/cohortes";
  * Solo lo usan las métricas de VOLUMEN. Para población, tasas y cualquier
  * denominador va getUniverseLocations(), que sí los excluye.
  */
-export async function getVolumenLocations(): Promise<Location[]> {
+// Memoizada por request con `cache` de React: el dashboard de DIENN la llamaba
+// decenas de veces por carga (cada función de cada corte de ciudad), y cada
+// llamada eran 3 páginas de `locations`. Fuera de un render de React (Route
+// Handlers) no memoiza. Quien la usa filtra o mapea la lista, nunca la muta.
+export const getVolumenLocations = cache(async function getVolumenLocations(): Promise<Location[]> {
   const supabase = createSupabaseServiceClient();
 
   // segmento_cliente (migration 016) y fecha_incorporacion/cohorte (020) son
@@ -89,7 +95,7 @@ export async function getVolumenLocations(): Promise<Location[]> {
   return ((rows ?? []) as Location[]).filter(
     (l) => _sectorGroup(l.oficina_venta) !== null && !_isExcludedDistribuidor(l.sap_code)
   );
-}
+});
 
 /**
  * Universo total seleccionado de PDVs (k): la CARTERA del piloto en los
@@ -132,7 +138,11 @@ export async function getSellInTotalsByLocation(
   // orden entre una página y la siguiente, así que el paginado podía saltarse
   // o duplicar filas — y el total de un cliente salía distinto entre recargas.
   // fetchAllRows ordena por `id`, único y estable.
-  const rows = await fetchAllRows<{ location_id: string; quantity_kg: number }>(() => {
+  // Sin rango de fechas, de la lectura cacheada por request (ver sell-in.ts).
+  const rows: readonly { location_id: string; quantity_kg: number }[] =
+    !filter?.from && !filter?.to
+      ? await getSellInFilas(productId)
+      : await fetchAllRows<{ location_id: string; quantity_kg: number }>(() => {
     let query = supabase.from("sap_sell_in_records").select("location_id, quantity_kg").eq("product_id", productId);
     if (filter?.from) query = query.gte("date_of_sale", filter.from);
     if (filter?.to) query = query.lte("date_of_sale", filter.to);

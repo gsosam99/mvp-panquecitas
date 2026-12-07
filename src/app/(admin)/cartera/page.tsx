@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { CarteraUploadClient } from "@/components/admin/CarteraUploadClient";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Cartera de Clientes — Panquecitas" };
 
-export default function CarteraPage() {
+export default async function CarteraPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

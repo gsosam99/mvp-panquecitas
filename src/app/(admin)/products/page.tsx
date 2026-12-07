@@ -2,10 +2,13 @@ import type { Metadata } from "next";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { ProductsClient } from "@/components/admin/ProductsClient";
 import type { Product, Variant } from "@/types";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Productos — Panquecitas" };
 
 export default async function ProductsPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   const supabase = await createSupabaseServerClient();
   const { data: products } = await supabase
     .from("products")

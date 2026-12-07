@@ -1,5 +1,5 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import { sectorGroup } from "@/lib/sectors";
 import { COHORTES, cohorteParaClienteNuevo, esFueraDeCartera } from "@/lib/cohortes";
 import type { ParsedCarteraRow } from "@/types";
@@ -58,9 +58,8 @@ async function getCohortesRegistradas(
 
 export async function POST(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const body = (await req.json()) as { rows: ParsedCarteraRow[] };

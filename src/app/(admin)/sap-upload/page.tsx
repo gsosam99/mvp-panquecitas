@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { SapUploadClient } from "@/components/admin/SapUploadClient";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Carga Radar — Panquecitas" };
 
-export default function SapUploadPage() {
+export default async function SapUploadPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

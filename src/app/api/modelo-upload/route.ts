@@ -1,6 +1,6 @@
 import { fetchAllRowsChunked } from "@/lib/supabase/fetch-all";
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import type { ParsedModeloRow } from "@/types";
 
 // Carga del Modelo de Atención (Esquema): actualiza locations.esquema_atencion
@@ -20,9 +20,8 @@ function errorDetail(error: any): string {
 
 export async function POST(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const body = (await req.json()) as { rows: ParsedModeloRow[] };

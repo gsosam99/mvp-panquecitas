@@ -1,4 +1,5 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
+import { getSellInFilas, getSellInFilasDe } from "@/lib/sell-in";
 import { fetchAllRows, fetchAllRowsChunked } from "@/lib/supabase/fetch-all";
 import { PRODUCT_IDS, VARIANT_IDS } from "@/data/catalog";
 import { PVP_TARGETS, PVP_TOLERANCE } from "@/data/pvp-thresholds";
@@ -100,13 +101,7 @@ async function getPedidosFacturadosLocationIds(sector?: Sector): Promise<Set<str
  */
 async function getCompradorLocationIds(): Promise<Set<string>> {
   const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .gt("quantity_kg", 0)
-  );
+  const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0));
   return new Set(((data ?? []) as { location_id: string }[]).map((r) => r.location_id));
 }
 
@@ -284,19 +279,14 @@ export async function getVolumenRadarAcumulado(sector?: Sector): Promise<Volumen
   const { cartera: idsCartera, fuera: idsFuera } = await getScopeVolumen(sector);
 
   const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("quantity_kg, location_id, product_id, date_of_sale")
-      .in("product_id", [PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN])
-  );
+  const data = await getSellInFilasDe([PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN]);
 
   let panquecitasKg = 0;
   let harinaPanKg = 0;
   let fueraKg = 0;
   const clientesFuera = new Set<string>();
 
-  for (const r of (data ?? []) as {
+  for (const r of (data ?? []) as readonly {
     quantity_kg: number;
     location_id: string;
     product_id: string;
@@ -405,15 +395,9 @@ const SEMANAS_POR_MES = 4.345;
 export async function getRunningVentas(sector?: Sector): Promise<RunningVentasResult> {
   const supabase = createSupabaseServiceClient();
   const ids = await getUniverseLocationIds(sector);
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("quantity_kg, date_of_sale, location_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .order("date_of_sale")
-  );
+  const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
 
-  const rowsAll = ((data ?? []) as { quantity_kg: number; date_of_sale: string; location_id: string }[]).filter((r) =>
+  const rowsAll = ((data ?? []) as readonly { quantity_kg: number; date_of_sale: string; location_id: string }[]).filter((r) =>
     ids.has(r.location_id)
   );
 
@@ -551,13 +535,7 @@ async function getRadarKgByPresentacion(sector?: Sector): Promise<Record<Present
   const supabase = createSupabaseServiceClient();
   const ids = await getUniverseLocationIds(sector);
 
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("quantity_kg, location_id, variant_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .not("variant_id", "is", null)
-  );
+  const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.variant_id !== null));
 
   const byVariant: Record<PresentacionMix, number> = { "400g": 0, "800g": 0 };
   for (const r of (data ?? []) as { quantity_kg: number; location_id: string; variant_id: string }[]) {
@@ -630,13 +608,7 @@ async function getPanVsHarinaPanUniverse(
   if (poblacion === "universo" || porId.size === 0) return porId;
 
   const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<{ location_id: string }>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .gt("quantity_kg", 0)
-  );
+  const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0));
 
   const compradorIds = new Set(data.map((r) => r.location_id));
   return new Map([...porId].filter(([id]) => compradorIds.has(id)));
@@ -679,14 +651,9 @@ export async function getPanVsHarinaPan(
   if (incorporacionPorId.size === 0) return empty;
 
   const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id, product_id, quantity_kg, date_of_sale")
-      .in("product_id", [PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN])
-  );
+  const data = await getSellInFilasDe([PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN]);
 
-  const rows = ((data ?? []) as { location_id: string; product_id: string; quantity_kg: number; date_of_sale: string }[])
+  const rows = ((data ?? []) as readonly { location_id: string; product_id: string; quantity_kg: number; date_of_sale: string }[])
     .filter((r) => incorporacionPorId.has(r.location_id))
     // Solo las ventas posteriores a la incorporación del cliente al piloto.
     .filter((r) => estabaIncorporado(incorporacionPorId.get(r.location_id), r.date_of_sale.slice(0, 10)))
@@ -1080,13 +1047,7 @@ export async function getVentaRecompraActivacion(
   // Sin filtrar por cantidad > 0: las devoluciones (kg negativos) tienen que
   // restar del volumen. El conteo de clientes activados sí ignora las
   // negativas — devolver no es comprar (ver computeVentaRecompraActivacionPoints).
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id, date_of_sale, quantity_kg")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .order("date_of_sale")
-  );
+  const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
 
   // Se traen las filas de cartera Y las de los PDV fuera de cartera, marcadas
   // con `esCartera`. El volumen las suma a las dos —para que el total calce
@@ -1102,7 +1063,7 @@ export async function getVentaRecompraActivacion(
   // `incorporado`. Los de fuera de cartera no tienen fecha y no entran en
   // ninguna tasa.
   const { fuera } = await getScopeVolumen(sector);
-  const rows = ((data ?? []) as { location_id: string; date_of_sale: string; quantity_kg: number }[])
+  const rows = ((data ?? []) as readonly { location_id: string; date_of_sale: string; quantity_kg: number }[])
     .filter((r) => fuera.has(r.location_id) || incorporacionPorId.has(r.location_id))
     .map((r) => ({
       ...r,
@@ -1263,12 +1224,7 @@ export async function getRendimiento3M(
   // que arriba: sap_sell_in_records tiene muchísimas filas por fecha.
   // Sin filtrar por cantidad > 0: una devolución resta del volumen del día.
   const panqTotals = await getSellInTotalsByLocation(PRODUCT_IDS.PANQUECITAS);
-  const panqData = await fetchAllRows<{ location_id: string; quantity_kg: number; date_of_sale: string }>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id, quantity_kg, date_of_sale")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-  );
+  const panqData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
 
   // El VOLUMEN diario de Panquecitas suma también los PDV fuera de cartera,
   // para que esta serie calce con la tarjeta y con el resto del dashboard. El
@@ -1471,12 +1427,7 @@ export async function getRendimiento3MFocoRecompra(
   );
   if (panDias.length === 0) return vacio;
 
-  const panqData = await fetchAllRows<{ location_id: string; quantity_kg: number; date_of_sale: string }>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id, quantity_kg, date_of_sale")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-  );
+  const panqData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
 
   // Fechas distintas con compra de Panquecitas (kg > 0) por cliente, sobre todo
   // su histórico: la más temprana es la primera compra (se excluye de la serie)
@@ -1901,12 +1852,7 @@ export async function getRendimientoBaselinePan(sector?: Sector): Promise<Rendim
         .lte("date_of_sale", BASELINE_AGOSEP_HASTA)
     ),
     // Panquecitas de la Carga Radar.
-    fetchAllRows<{ location_id: string; quantity_kg: number; date_of_sale: string }>(() =>
-      supabase
-        .from("sap_sell_in_records")
-        .select("location_id, quantity_kg, date_of_sale")
-        .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-    ),
+    getSellInFilas(PRODUCT_IDS.PANQUECITAS),
     // Panquecitas facturadas (Pedidos y Facturado).
     fetchAllRows<{ location_id: string; cantidad_facturada_kg: number; fecha: string }>(() =>
       supabase
@@ -2224,15 +2170,7 @@ export async function getRankingVolumenPorSegmento(sector?: Sector): Promise<Ran
   // gráfico de rendimiento diario) hasta la última fecha con Radar de
   // Panquecitas. Hábiles porque el producto se despacha de lunes a viernes.
   const supabase = createSupabaseServiceClient();
-  const fechasData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("date_of_sale")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .gt("quantity_kg", 0)
-      .gte("date_of_sale", RENDIMIENTO_DIARIO_DESDE)
-      .order("date_of_sale", { ascending: true })
-  );
+  const fechasData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0 && r.date_of_sale >= RENDIMIENTO_DIARIO_DESDE));
 
   const fechas = ((fechasData ?? []) as { date_of_sale: string }[]).map((r) => r.date_of_sale.slice(0, 10));
   // Si el reporte cierra en sábado o domingo, esa venta se imputa al lunes
@@ -2496,12 +2434,7 @@ export async function getDemandaInsatisfecha(sector?: Sector): Promise<Record<Ti
         .select("location_id, cantidad_pedido_kg, cantidad_facturada_kg, fecha")
         .eq("product_id", PRODUCT_IDS.PANQUECITAS)
     ),
-    fetchAllRows<unknown>(() =>
-      supabase
-        .from("sap_sell_in_records")
-        .select("location_id, quantity_kg, date_of_sale")
-        .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-    ),
+    getSellInFilas(PRODUCT_IDS.PANQUECITAS),
   ]);
 
   const pedidoFacturadoRows = ((pedidoFacturadoData ?? []) as {
@@ -2513,7 +2446,7 @@ export async function getDemandaInsatisfecha(sector?: Sector): Promise<Record<Ti
 
   const pedido = pedidoFacturadoRows.map((r) => ({ date: r.fecha, kg: r.cantidad_pedido_kg }));
   const facturado = pedidoFacturadoRows.map((r) => ({ date: r.fecha, kg: r.cantidad_facturada_kg }));
-  const radar = ((radarData ?? []) as { location_id: string; quantity_kg: number; date_of_sale: string }[])
+  const radar = ((radarData ?? []) as readonly { location_id: string; quantity_kg: number; date_of_sale: string }[])
     .filter((r) => radarIds.has(r.location_id))
     .map((r) => ({ date: r.date_of_sale, kg: r.quantity_kg }));
 
@@ -2593,13 +2526,7 @@ export async function getStockOut(sector?: Sector): Promise<StockOutResult> {
   const supabase = createSupabaseServiceClient();
 
   // Compradores = Radar de Panquecitas > 0 dentro del universo del corte.
-  const sellInData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .gt("quantity_kg", 0)
-  );
+  const sellInData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0));
   const compradorIds = new Set(
     ((sellInData ?? []) as { location_id: string }[]).map((r) => r.location_id).filter((id) => ids.has(id))
   );
@@ -3157,12 +3084,7 @@ export async function getCarteraPorSegmento(): Promise<CarteraSegmentoResult> {
   const incorporacionPorLoc = new Map(clientes.map((c) => [c.locId, c.fecha_incorporacion]));
 
   const supabase = createSupabaseServiceClient();
-  const radarData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_sell_in_records")
-      .select("location_id, quantity_kg, date_of_sale")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-  );
+  const radarData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
   const factData = await fetchAllRows<unknown>(() =>
     supabase
       .from("sap_pedidos_facturados")
@@ -3185,7 +3107,7 @@ export async function getCarteraPorSegmento(): Promise<CarteraSegmentoResult> {
   const yaEraCartera = (locId: string, fecha: string) =>
     locSet.has(locId) && estabaIncorporado(incorporacionPorLoc.get(locId), fecha.slice(0, 10));
 
-  const radar = ((radarData ?? []) as { location_id: string; quantity_kg: number; date_of_sale: string }[]).filter(
+  const radar = ((radarData ?? []) as readonly { location_id: string; quantity_kg: number; date_of_sale: string }[]).filter(
     (r) => yaEraCartera(r.location_id, r.date_of_sale)
   );
 
@@ -3199,7 +3121,7 @@ export async function getCarteraPorSegmento(): Promise<CarteraSegmentoResult> {
   );
   const sectorFuera = new Map(fueraLocations.map((l) => [l.id, sectorGroup(l.oficina_venta)]));
   const radarFuera = (
-    (radarData ?? []) as { location_id: string; quantity_kg: number; date_of_sale: string }[]
+    (radarData ?? []) as readonly { location_id: string; quantity_kg: number; date_of_sale: string }[]
   ).filter((r) => sectorFuera.has(r.location_id));
   const fact = ((factData ?? []) as { location_id: string; fecha: string }[]).filter((r) =>
     yaEraCartera(r.location_id, r.fecha)

@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { RadarCategoriaDropzone } from "@/components/admin/RadarCategoriaDropzone";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Radar Mayonesa — Actual — Panquecitas" };
 
-export default function RadarMayonesaActualPage() {
+export default async function RadarMayonesaActualPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

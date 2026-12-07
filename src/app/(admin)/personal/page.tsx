@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
 import { FieldWorkersClient } from "@/components/admin/FieldWorkersClient";
 import type { FieldWorkerRecord } from "@/types";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Personal de Campo — Panquecitas" };
 
@@ -12,6 +13,8 @@ export const metadata: Metadata = { title: "Personal de Campo — Panquecitas" }
 // (por eso solo "aparecían" después de crear a alguien: el POST desde
 // FieldWorkersClient sí pasa por /api/field-workers, que usa service-role).
 export default async function PersonalPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   const supabase = createSupabaseServiceClient();
   const { data } = await supabase
     .from("field_workers")

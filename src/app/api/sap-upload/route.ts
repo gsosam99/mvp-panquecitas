@@ -1,5 +1,5 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import {
   PRODUCT_IDS,
   SAP_RADAR_MATERIAL_PRODUCT_MAP,
@@ -40,7 +40,7 @@ function monthKey(dateStr: string): string {
 
 // Los errores de supabase-js (PostgrestError) traen message/details/hint/code
 // en vez de un Error normal. Los aplanamos a un string legible para
-// devolverlo en el 500 — esto es una ruta solo-admin (hasDashboardSession),
+// devolverlo en el 500 — esto es una ruta solo-admin (guardDashboardRole),
 // así que exponer el detalle real de la BD ayuda a diagnosticar sin filtrar
 // nada sensible a usuarios finales.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -81,9 +81,8 @@ async function resolveKnownLocationIds(supabase: any, sapCodes: string[]): Promi
 
 export async function POST(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const body = (await req.json()) as SapUploadBody;
@@ -560,9 +559,8 @@ async function handleFacturacionUpload(supabase: any, rows: ParsedSapFacturacion
 
 export async function DELETE(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const { batchId } = await req.json() as { batchId: string };

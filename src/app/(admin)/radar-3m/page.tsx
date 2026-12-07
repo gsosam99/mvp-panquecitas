@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { Radar3MDropzone } from "@/components/admin/Radar3MDropzone";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Radar últimos 3 Meses — Panquecitas" };
 
-export default function Radar3MPage() {
+export default async function Radar3MPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

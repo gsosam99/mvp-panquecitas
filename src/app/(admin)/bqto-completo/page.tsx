@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { requireDashboard } from "@/lib/session";
+import { requireDashboardRole } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { KpiCard } from "@/components/dashboard/KpiCard";
@@ -451,8 +450,7 @@ export default async function CiudadesCompletasPage({
 }: {
   searchParams: Promise<{ ciudad?: string; con?: string }>;
 }) {
-  const session = await requireDashboard();
-  if (session.role !== "DIENN") redirect("/dashboard");
+  await requireDashboardRole("DIENN");
 
   const { ciudad: param, con: paramCon } = await searchParams;
   const vista: Vista = param === "ambas" ? "ambas" : esCiudadCompleta(param) ? param : "barquisimeto";

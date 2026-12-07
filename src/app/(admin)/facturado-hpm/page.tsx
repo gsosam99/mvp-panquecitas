@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { FacturadoHpmDropzone } from "@/components/admin/FacturadoHpmDropzone";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Facturado Harina PAN — Panquecitas" };
 
-export default function FacturadoHpmPage() {
+export default async function FacturadoHpmPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

@@ -1,11 +1,10 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import type { FieldRole } from "@/types";
 
 export async function GET() {
-  if (!(await hasDashboardSession())) {
-    return Response.json({ error: "No autorizado" }, { status: 401 });
-  }
+  const denegado = await guardDashboardRole("DIENN");
+  if (denegado) return denegado;
   const supabase = createSupabaseServiceClient();
   const { data, error } = await supabase
     .from("field_workers")
@@ -18,9 +17,8 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  if (!(await hasDashboardSession())) {
-    return Response.json({ error: "No autorizado" }, { status: 401 });
-  }
+  const denegado = await guardDashboardRole("DIENN");
+  if (denegado) return denegado;
   try {
     const { cedula, first_name, last_name, role, oficina_venta } = (await req.json()) as {
       cedula: string;
