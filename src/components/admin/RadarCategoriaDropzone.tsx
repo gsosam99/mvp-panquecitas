@@ -61,7 +61,9 @@ export function RadarCategoriaDropzone({
       const result = await parseSapRadarMhtml(buffer);
       // `filas` (todas, sin colapsar) y NO `valid`: un reporte de varios
       // meses (referencia) necesita cada mes, no solo el último corte.
-      setRows(result.filas ?? result.valid);
+      // `filasCrudas` antes que `filas`: conserva las filas repetidas del mismo
+      // cliente+material+día (clientes Mixtos) para que el servidor las sume.
+      setRows(result.filasCrudas ?? result.filas ?? result.valid);
       setColumnasVenta(result.columnasVenta ?? 0);
       setErrors(result.errors);
       setState("previewing");

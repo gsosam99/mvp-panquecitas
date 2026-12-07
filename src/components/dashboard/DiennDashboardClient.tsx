@@ -550,7 +550,9 @@ export function DiennDashboardClient({
   const [fuenteBaseline, setFuenteBaseline] = useState<FuenteVolumen>("radar");
   const [baselinePan, setBaselinePan] = useState<BaselinePan>("mayJul");
   const [carteraBaseline, setCarteraBaseline] = useState<CarteraBaseline>("completa");
-  const [segmentoBaseline, setSegmentoBaseline] = useState<SegmentoRecompra>("todos");
+  // Arranca en segmentos foco (DIENN, 07-12-2026); en Facturado se fuerza
+  // "todos" más abajo (segmentoBaselineEfectivo).
+  const [segmentoBaseline, setSegmentoBaseline] = useState<SegmentoRecompra>("foco");
   const [ciudadBaseline, setCiudadBaseline] = useState<"TOTAL" | Sector>("TOTAL");
   const [showPanDiarioBaseline, setShowPanDiarioBaseline] = useState(true);
   const [ratioPorCiudadBaseline, setRatioPorCiudadBaseline] = useState(false);
@@ -965,7 +967,8 @@ export function DiennDashboardClient({
   const etiquetaClientesBaseline = `${
     segmentoBaselineEfectivo === "foco" ? "de segmentos foco" : "de todos los segmentos"
   }${carteraBaseline === "ajustada" ? ", sin la ampliación de franquiciados de Cumaná" : ""}`;
-  // Tarjetas: fijas en cartera ajustada y todos los segmentos; cambian con la
+  // Tarjetas: fijas en cartera ajustada; en Radar solo segmentos foco y en
+  // Facturado todos (no se puede separar por segmento). Cambian con la
   // fuente y con la ciudad del gráfico (Global = total de las dos ciudades).
   const tarjetasBaseline = bundles[ciudadBaseline].rendimientoBaselinePan.tarjetas[fuenteBaseline];
 
@@ -1891,12 +1894,13 @@ export function DiennDashboardClient({
             </div>
           )}
 
-          {/* Tarjetas por tramo: fijas en cartera ajustada y todos los segmentos.
+          {/* Tarjetas por tramo: fijas en cartera ajustada; Radar solo foco, Facturado todos.
               Cambian con Radar / Facturado y con la ciudad. */}
           <div className="mt-6 border-t border-slate-100 pt-4">
             <p className="text-sm font-semibold text-slate-700">
               Ratio por tramo — {etiquetaFuenteBaseline},{" "}
-              {ciudadBaseline === "TOTAL" ? "Global" : sectorLabels[ciudadBaseline]}, sin la ampliación de
+              {ciudadBaseline === "TOTAL" ? "Global" : sectorLabels[ciudadBaseline]},{" "}
+              {fuenteBaseline === "radar" ? "solo segmentos foco" : "todos los segmentos"}, sin la ampliación de
               franquiciados de Cumaná
             </p>
             <p className="text-xs text-slate-400 mt-1 mb-3">
@@ -3563,8 +3567,8 @@ export function DiennDashboardClient({
               Despachado confirmado por Carga Radar de ambos productos — misma fuente para los dos, desde la
               primera hasta la última fecha cargada.{" "}
               {panPoblacion === "clientes"
-                ? "Solo clientes con Radar > 0 de Panquecitas."
-                : "Todos los clientes del universo del piloto vigente en cada fecha, hayan comprado Panquecitas o no."}
+                ? "Solo clientes de segmentos foco con Radar > 0 de Panquecitas."
+                : "Clientes de segmentos foco del universo del piloto vigente en cada fecha, hayan comprado Panquecitas o no."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 print:hidden">

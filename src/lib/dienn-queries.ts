@@ -620,7 +620,12 @@ async function getPanVsHarinaPanUniverse(
   poblacion: PanComparisonPoblacion
 ): Promise<Map<string, string | null>> {
   const universo = await getUniverseLocations();
-  const universoFiltrado = sector ? universo.filter((l) => sectorGroup(l.oficina_venta) === sector) : universo;
+  // Solo segmentos foco (DIENN, 07-12-2026): el ratio de Panquecitas vs HPM
+  // descarta los segmentos que no venden alimentos (mascotas, licorerías…).
+  // Los "Sin segmento" quedan dentro, mismo criterio que el resto del dashboard.
+  const universoFiltrado = universo
+    .filter((l) => !sector || sectorGroup(l.oficina_venta) === sector)
+    .filter((l) => !esSegmentoSinAlimentos(l.segmento_cliente));
   const porId = new Map(universoFiltrado.map((l) => [l.id, l.fecha_incorporacion ?? null]));
   if (poblacion === "universo" || porId.size === 0) return porId;
 
@@ -1644,7 +1649,10 @@ export async function getRendimiento3MFocoRecompra(
 // Radar los PDV fuera de cartera suman su volumen, igual que en 4e.
 //
 // Las TARJETAS (TarjetaTramo) van debajo del gráfico y son fijas en cartera
-// ajustada y todos los segmentos. Cambian con la fuente y con el sector
+// ajustada. En Radar, solo segmentos foco (DIENN, 07-12-2026: los ratios de
+// Panquecitas vs HPM descartan los segmentos no foco, p. ej. mascotas); en
+// Facturado, todos los segmentos, porque lo facturado a una franquiciada no se
+// puede separar por segmento. Cambian con la fuente y con el sector
 // (cada bundle de ciudad trae las suyas; Global = las dos ciudades). Una
 // fila por baseline y una tarjeta por tramo (agosto, 1–15 sep, 16–30 sep):
 //   - Fila "agoSep": Panquecitas del tramo ÷ Harina PAN del MISMO tramo.
@@ -2029,15 +2037,17 @@ export async function getRendimientoBaselinePan(sector?: Sector): Promise<Rendim
     return { mayJul: armar("mayJul"), agoSep: armar("agoSep"), julSep: armar("julSep"), ago: armar("ago") };
   };
 
-  // Tarjetas: fijas en cartera ajustada y todos los segmentos.
-  const ajustada = carteraDe("ajustada");
+  // Tarjetas: fijas en cartera ajustada. Radar, solo segmentos foco (DIENN,
+  // 07-12-2026); Facturado, todos (no se puede separar por segmento).
+  const ajustadaFoco = carteraDe("ajustada").filter(esFoco);
+  const fueraFoco = fueraDeCartera.filter(esFoco);
   const idsFactAjustada = idsFacturado("ajustada");
 
   return {
     radar: { completa: radarPorCartera("completa"), ajustada: radarPorCartera("ajustada") },
     facturado: { completa: facturadoPorCartera("completa"), ajustada: facturadoPorCartera("ajustada") },
     tarjetas: {
-      radar: armarTarjetas(radar, ids(ajustada), new Set([...ids(ajustada), ...ids(fueraDeCartera)])),
+      radar: armarTarjetas(radar, ids(ajustadaFoco), new Set([...ids(ajustadaFoco), ...ids(fueraFoco)])),
       facturado: armarTarjetas(facturado, idsFactAjustada, idsFactAjustada),
     },
   };

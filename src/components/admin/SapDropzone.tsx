@@ -79,9 +79,11 @@ export function SapDropzone({ mode, onCommitSuccess }: SapDropzoneProps) {
         setParsed({
           format: "radar",
           valid: result.valid,
-          // Sin colapsar. El fallback a `valid` solo aplica a los returns de
-          // error temprano del parser, que no traen `filas`.
-          filas: result.filas ?? result.valid,
+          // Sin colapsar, ni siquiera por cliente+material+día: `filasCrudas`
+          // conserva las dos filas de un cliente Mixto en el mismo día y el
+          // servidor las suma. El fallback a `valid` solo aplica a los returns
+          // de error temprano del parser, que no traen filas.
+          filas: result.filasCrudas ?? result.filas ?? result.valid,
           errors: result.errors,
           fechas: result.fechas ?? [],
         });

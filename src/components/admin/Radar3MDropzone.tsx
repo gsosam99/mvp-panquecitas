@@ -50,7 +50,9 @@ export function Radar3MDropzone() {
       // `filas` (todas, sin colapsar) y NO `valid`: valid se queda con el último
       // corte por cliente+material, que en un reporte de 3 meses deja solo el
       // último mes y perdería los otros dos.
-      setRows(result.filas ?? result.valid);
+      // `filasCrudas` antes que `filas`: conserva las filas repetidas del mismo
+      // cliente+material+día (clientes Mixtos) para que el servidor las sume.
+      setRows(result.filasCrudas ?? result.filas ?? result.valid);
       setColumnasVenta(result.columnasVenta ?? 0);
       setErrors(result.errors);
       setState("previewing");
