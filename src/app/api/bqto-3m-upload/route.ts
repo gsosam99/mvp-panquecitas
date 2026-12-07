@@ -1,5 +1,5 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { getDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import { PRODUCT_IDS, SAP_RADAR_MATERIAL_PRODUCT_MAP } from "@/data/catalog";
 import { esCiudadCompleta } from "@/lib/bqto-completo";
 
@@ -37,10 +37,8 @@ function errorDetail(error: unknown): string {
 
 export async function POST(req: Request) {
   try {
-    const session = await getDashboardSession();
-    if (!session || session.role !== "DIENN") {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
 
     const body = (await req.json()) as {
       rows?: FilaCarga[];

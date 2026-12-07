@@ -3,10 +3,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EfectividadDropzone } from "@/components/admin/EfectividadDropzone";
 import { MotivosNoVentaTable } from "@/components/admin/MotivosNoVentaTable";
 import { getMotivosNoVenta } from "@/lib/efectividad-queries";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Motivos de No Venta — Panquecitas" };
 
 export default async function MotivosNoVentaPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   const rows = await getMotivosNoVenta();
   const noActivacion = rows.filter((r) => r.tipo === "NO_ACTIVACION");
   const noRecompra = rows.filter((r) => r.tipo === "NO_RECOMPRA");

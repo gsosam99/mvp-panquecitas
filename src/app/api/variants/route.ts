@@ -1,11 +1,10 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import type { VariantType } from "@/types";
 
 export async function POST(req: Request) {
-  if (!(await hasDashboardSession())) {
-    return Response.json({ error: "No autorizado" }, { status: 401 });
-  }
+  const denegado = await guardDashboardRole("DIENN");
+  if (denegado) return denegado;
   try {
     const { product_id, name, type, presentation_kg, units_per_bulk } =
       (await req.json()) as {

@@ -1,7 +1,7 @@
 import { PRODUCT_IDS } from "@/data/catalog";
 import { fetchAllRowsChunked } from "@/lib/supabase/fetch-all";
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import type { MotivoNoVentaTipo, ParsedSapEfectividadRow } from "@/types";
 
 // Carga del reporte SAP N7_V_SD85 (Efectividad de Visita / Motivos de No
@@ -41,9 +41,8 @@ function classify(
 
 export async function POST(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const body = (await req.json()) as EfectividadUploadBody;
@@ -144,9 +143,8 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const { batchId } = (await req.json()) as { batchId: string };

@@ -67,9 +67,27 @@ export async function requireFieldWorker(role?: FieldRole): Promise<FieldWorker>
 }
 
 /**
- * Guard para Route Handlers de dashboard: retorna true si hay sesión válida.
- * A diferencia de requireDashboard(), no redirige (las API responden 401).
+ * Server Components exclusivos de un rol. La carga de datos, el catálogo y el
+ * personal de campo son de DIENN; Administrador solo ve el Dashboard de
+ * ejecución (ver AdminNav), así que se le devuelve ahí.
  */
-export async function hasDashboardSession(): Promise<boolean> {
-  return (await getDashboardSession()) !== null;
+export async function requireDashboardRole(role: DashboardRole): Promise<DashboardSession> {
+  const session = await requireDashboard();
+  if (session.role !== role) redirect("/dashboard");
+  return session;
+}
+
+/**
+ * Guard para Route Handlers exclusivos de un rol. Retorna null si la sesión
+ * tiene ese rol; si no, la respuesta a devolver: 401 sin sesión, 403 con
+ * sesión de otro rol. Sin esto, la sesión de Administrador podía subir o
+ * borrar datos llamando a la API directo aunque el menú no se lo mostrara.
+ */
+export async function guardDashboardRole(role: DashboardRole): Promise<Response | null> {
+  const session = await getDashboardSession();
+  if (!session) return Response.json({ error: "No autorizado" }, { status: 401 });
+  if (session.role !== role) {
+    return Response.json({ error: "Tu perfil no tiene permiso para esta acción" }, { status: 403 });
+  }
+  return null;
 }

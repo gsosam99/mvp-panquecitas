@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { ModeloUploadClient } from "@/components/admin/ModeloUploadClient";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Plan de Visita — Panquecitas" };
 
-export default function ModeloAtencionPage() {
+export default async function ModeloAtencionPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

@@ -1,5 +1,5 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import { PRODUCT_IDS, SAP_RADAR_MAVESA_MATERIAL_PRODUCT_MAP } from "@/data/catalog";
 import { processRadarCategoriaUpload, errorDetail } from "@/lib/radar-categoria-upload";
 import type { ParsedSapRadarRow } from "@/types";
@@ -12,9 +12,8 @@ import type { ParsedSapRadarRow } from "@/types";
 
 export async function POST(req: Request) {
   try {
-    if (!(await hasDashboardSession())) {
-      return Response.json({ error: "No autorizado" }, { status: 401 });
-    }
+    const denegado = await guardDashboardRole("DIENN");
+    if (denegado) return denegado;
     const supabase = createSupabaseServiceClient();
 
     const body = (await req.json()) as { rows?: ParsedSapRadarRow[]; batchId?: string; finalizar?: boolean };

@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { SellOutReportadoUploadClient } from "@/components/admin/SellOutReportadoUploadClient";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Sell-Out Cadenas — Panquecitas" };
 
-export default function SellOutCadenasPage() {
+export default async function SellOutCadenasPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

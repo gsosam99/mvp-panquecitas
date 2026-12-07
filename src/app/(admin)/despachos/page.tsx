@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import { DispatchesUploadClient } from "@/components/admin/DispatchesUploadClient";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Despachos SAP — Panquecitas" };
 
-export default function DespachosPage() {
+export default async function DespachosPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   return (
     <div>
       <div className="mb-6">

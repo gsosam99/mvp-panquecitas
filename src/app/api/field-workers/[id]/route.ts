@@ -1,11 +1,10 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
-import { hasDashboardSession } from "@/lib/session";
+import { guardDashboardRole } from "@/lib/session";
 import type { FieldRole } from "@/types";
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await hasDashboardSession())) {
-    return Response.json({ error: "No autorizado" }, { status: 401 });
-  }
+  const denegado = await guardDashboardRole("DIENN");
+  if (denegado) return denegado;
   try {
     const { id } = await params;
     const body = (await req.json()) as {
@@ -27,9 +26,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await hasDashboardSession())) {
-    return Response.json({ error: "No autorizado" }, { status: 401 });
-  }
+  const denegado = await guardDashboardRole("DIENN");
+  if (denegado) return denegado;
   try {
     const { id } = await params;
     const supabase = createSupabaseServiceClient();

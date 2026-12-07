@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getResumenPiloto } from "@/lib/resumen-piloto-queries";
+import { requireDashboardRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Resumen del Piloto — Panquecitas" };
 
 export default async function ResumenPilotoPage() {
+  // Solo DIENN: Administrador ve únicamente el Dashboard.
+  await requireDashboardRole("DIENN");
   const resumen = await getResumenPiloto();
   const cartera = resumen.composicionCartera;
   const pct = (n: number) =>
