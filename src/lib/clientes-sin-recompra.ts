@@ -2,7 +2,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/server";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { PRODUCT_IDS } from "@/data/catalog";
 import { getSellInTotalsByLocation, getUniverseLocations, sectorGroup, vigentesAl, type Sector } from "@/lib/universe";
-import { todayISO } from "@/lib/date-buckets";
+import { enRango, fechaCorte as cierreDelRango } from "@/lib/rango";
 import { SEGMENTO_SIN_DATO } from "@/lib/segmentos";
 import {
   DIAS_SIN_RECOMPRA,
@@ -25,7 +25,8 @@ import {
 // compra) con un cruce que dejaba a los de 1 compra reciente como alerta.
 //
 // Fuente: radar_ventas_fechas (migration 013), misma que la tasa de recompra.
-// Universo: cartera vigente hoy. Cero compras no entran (van a Inactivos).
+// Universo: cartera vigente al cierre del rango de fechas elegido, y solo
+// cuentan las compras dentro de ese rango. Cero compras no entran (van a Inactivos).
 
 export type { ClienteAlertaRow, ClientesSinRecompraResult, MotivoAlerta };
 
@@ -36,11 +37,11 @@ const diasEntre = (desde: string, hasta: string) =>
 export async function getClientesSinRecompra(): Promise<ClientesSinRecompraResult> {
   const vacio: ClientesSinRecompraResult = {
     fechaCorte: null,
-    compradores: { cumana: 0, barquisimeto_este: 0 },
+    compradores: { cumana: 0, barquisimeto: 0 },
     clientes: [],
   };
 
-  const universo = vigentesAl(await getUniverseLocations(), todayISO());
+  const universo = vigentesAl(await getUniverseLocations(), cierreDelRango());
   if (universo.length === 0) return vacio;
 
   const supabase = createSupabaseServiceClient();
@@ -53,8 +54,9 @@ export async function getClientesSinRecompra(): Promise<ClientesSinRecompraResul
 
   const fechasPorCliente = new Map<string, Set<string>>();
   let fechaCorte: string | null = null;
-  for (const r of fechasData ?? []) {
+  for (const r of fechasData) {
     const fecha = r.fecha.slice(0, 10);
+    if (!enRango(fecha)) continue;
     if (!fechaCorte || fecha > fechaCorte) fechaCorte = fecha;
     let set = fechasPorCliente.get(r.location_id);
     if (!set) fechasPorCliente.set(r.location_id, (set = new Set()));
@@ -62,7 +64,7 @@ export async function getClientesSinRecompra(): Promise<ClientesSinRecompraResul
   }
   if (!fechaCorte) return vacio;
 
-  const compradores: Record<Sector, number> = { cumana: 0, barquisimeto_este: 0 };
+  const compradores: Record<Sector, number> = { cumana: 0, barquisimeto: 0 };
   const clientes: ClienteAlertaRow[] = [];
 
   for (const l of universo) {

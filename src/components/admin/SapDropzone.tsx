@@ -175,6 +175,7 @@ export function SapDropzone({ mode, onCommitSuccess }: SapDropzoneProps) {
         fechas_eliminadas?: number;
         locations_upserted?: number;
         clientes_fuera_cartera?: number;
+        clientes_otras_oficinas?: number;
         error?: string;
         detail?: string;
       };
@@ -184,9 +185,11 @@ export function SapDropzone({ mode, onCommitSuccess }: SapDropzoneProps) {
         return;
       }
       setState("done");
-      const foraCarteraNote = data.clientes_fuera_cartera
-        ? ` · ${data.clientes_fuera_cartera} clientes fuera de la cartera (ignorados)`
-        : "";
+      const foraCarteraNote = !data.clientes_fuera_cartera
+        ? ""
+        : parsed.format === "facturacion"
+          ? ` · ${data.clientes_fuera_cartera} clientes fuera de la cartera (ignorados)`
+          : ` · ${data.clientes_fuera_cartera} clientes nuevos fuera de la cartera (se guardan sus ventas, no cuentan en los indicadores)`;
       if (parsed.format === "facturacion") {
         // El reporte no es inmutable (un pedido se factura días después), así
         // que la carga REEMPLAZA el período que trae en vez de saltar las
@@ -200,7 +203,7 @@ export function SapDropzone({ mode, onCommitSuccess }: SapDropzoneProps) {
         toast.success("Carga completada");
       } else {
         // El Radar se guarda con una fila por cliente + material + DÍA, y la
-        // carga reemplaza los meses que trae el archivo: `inserted` son las
+        // carga reemplaza el rango de fechas que trae el archivo: `inserted` son las
         // ventas diarias del archivo y `deleted` las que se reemplazaron. Al
         // recargar el mismo archivo los dos números coinciden.
         const deletedNote = data.deleted ? ` · ${data.deleted} reemplazadas de cargas anteriores` : "";

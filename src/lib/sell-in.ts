@@ -1,6 +1,8 @@
 import { cache } from "react";
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
+import { PRODUCT_IDS } from "@/data/catalog";
+import { enRango, rangoActual } from "@/lib/rango";
 
 /** Una fila de la Carga Radar (sap_sell_in_records) con las columnas que leen los dashboards. */
 export interface FilaSellIn {
@@ -40,12 +42,25 @@ const leerSellIn = cache(async (productId: string): Promise<readonly FilaSellIn[
   return Object.freeze(normalizadas);
 });
 
-export function getSellInFilas(productId: string): Promise<readonly FilaSellIn[]> {
-  return leerSellIn(productId);
+/** Las filas del producto dentro del rango de fechas elegido en el dashboard. */
+export async function getSellInFilas(productId: string): Promise<readonly FilaSellIn[]> {
+  const filas = await leerSellIn(productId);
+  return rangoActual() ? filas.filter((f) => enRango(f.date_of_sale)) : filas;
 }
 
 /** Las filas de varios productos juntas (p. ej. Panquecitas + Harina PAN). */
 export async function getSellInFilasDe(productIds: readonly string[]): Promise<readonly FilaSellIn[]> {
-  const porProducto = await Promise.all(productIds.map((id) => leerSellIn(id)));
+  const porProducto = await Promise.all(productIds.map((id) => getSellInFilas(id)));
   return porProducto.flat();
+}
+
+/** Último día con venta de cualquier producto dentro del rango elegido. null = sin datos. */
+export async function getUltimoDiaRadar(): Promise<string | null> {
+  const filas = await getSellInFilasDe([PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN]);
+  let ultimo: string | null = null;
+  for (const f of filas) {
+    const dia = f.date_of_sale.slice(0, 10);
+    if (ultimo === null || dia > ultimo) ultimo = dia;
+  }
+  return ultimo;
 }

@@ -4,11 +4,17 @@
 // necesitan el cliente de Supabase (server-only).
 
 export const CUMANA_SECTOR = "Cumaná" as const;
-export const BARQUISIMETO_ESTE_SECTOR = "Barquisimeto Este" as const;
+export const BARQUISIMETO_SECTOR = "Barquisimeto" as const;
 
-export const PILOT_SECTORS = [CUMANA_SECTOR, BARQUISIMETO_ESTE_SECTOR] as const;
+export const PILOT_SECTORS = [CUMANA_SECTOR, BARQUISIMETO_SECTOR] as const;
 
-export type Sector = "cumana" | "barquisimeto_este";
+/**
+ * Ciudades del MVP de enero 2027 (DIENN, 17-12-2026): Barquisimeto completo
+ * (oficinas Este, Oeste y Centro) y Cumaná. Desde abril 2027 entran ciudades
+ * nuevas cada 2 meses; para eso este tipo tiene que pasar a derivarse de la
+ * cartera en vez de ser una lista fija.
+ */
+export type Sector = "cumana" | "barquisimeto";
 
 // Rango Unicode de marcas diacríticas combinantes (para quitar tildes tras
 // normalize("NFD")) — mismo enfoque que normalizeHeader() en excel-parser.ts.
@@ -18,7 +24,7 @@ const DIACRITICS_RE = new RegExp(
 );
 
 function foldSector(value: string): string {
-  return value.trim().toUpperCase().normalize("NFD").replace(DIACRITICS_RE, "");
+  return value.trim().toUpperCase().normalize("NFD").replace(DIACRITICS_RE, "").replace(/\s+/g, " ");
 }
 
 // Comparación sin tildes ni espacios: la cartera trae "CUMANA" (sin tilde),
@@ -26,21 +32,29 @@ function foldSector(value: string): string {
 // cargas futuras pueden traer "Cumaná"/"CUMANÁ" — deben resolver al mismo
 // sector. Bug real detectado: con comparación exacta, un trabajador con
 // oficina_venta="Cumaná" nunca hacía match contra "CUMANA" y no veía PDVs.
-const CUMANA_SECTOR_FOLDED = foldSector("CUMANA");
-const BARQUISIMETO_ESTE_SECTOR_FOLDED = foldSector("BARQUISIMETO ESTE");
+const OFICINAS_POR_SECTOR: Record<Sector, readonly string[]> = {
+  cumana: ["CUMANA"],
+  barquisimeto: ["BARQUISIMETO ESTE", "BARQUISIMETO OESTE", "BARQUISIMETO CENTRO", "BARQUISIMETO"],
+};
+
+const SECTOR_POR_OFICINA = new Map<string, Sector>(
+  (Object.entries(OFICINAS_POR_SECTOR) as [Sector, readonly string[]][]).flatMap(([sector, oficinas]) =>
+    oficinas.map((o) => [foldSector(o), sector] as [string, Sector])
+  )
+);
 
 export function sectorGroup(oficinaVenta: string | null | undefined): Sector | null {
   if (!oficinaVenta) return null;
-  const folded = foldSector(oficinaVenta);
-  if (folded === CUMANA_SECTOR_FOLDED) return "cumana";
-  if (folded === BARQUISIMETO_ESTE_SECTOR_FOLDED) return "barquisimeto_este";
-  return null;
+  return SECTOR_POR_OFICINA.get(foldSector(oficinaVenta)) ?? null;
 }
 
 export const SECTOR_LABELS: Record<Sector, string> = {
   cumana: CUMANA_SECTOR,
-  barquisimeto_este: BARQUISIMETO_ESTE_SECTOR,
+  barquisimeto: BARQUISIMETO_SECTOR,
 };
+
+/** Las ciudades del MVP, en el orden de las pestañas. */
+export const SECTOR_KEYS: readonly Sector[] = ["barquisimeto", "cumana"];
 
 // Las 6 franquiciadas del modelo INDIRECTO de Barquisimeto Este (Cabudare). El
 // nombre de la constante quedó de cuando se creyó que eran solo distribuidoras
@@ -84,12 +98,7 @@ export const DISTRIBUIDORAS_INTERMEDIARIAS_SAP_CODES = [
 // y cuántos PDV atiende, para poder cuadrar la tanda: las 7 suman los 975.
 // Ojo, esas dos columnas están en AE/AF, fuera del rango con filtro del Excel
 // (A:AD), así que no aparecen si solo se mira la tabla filtrada.
-/**
- * Las 7 franquiciadas de la segunda tanda (08-09-2026). Aparte porque la
- * cartera "ajustada" del gráfico de baseline de PAN las saca de lo facturado,
- * igual que saca a sus ~975 PDV del Radar.
- */
-export const FRANQUICIADAS_CUMANA_2_SAP_CODES = [
+const FRANQUICIADAS_CUMANA_2_SAP_CODES = [
   "22403033", // DISTRIBUIDORA TRES REIS C.A. (V0411A, 130 PDV)
   "22401861", // DISTRIBUIDORA BLANCO SALAZAR, S.A. (V1471A, 122 PDV)
   "22403700", // INVERSIONES KODSO, C.A. (V1463A, 164 PDV)

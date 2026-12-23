@@ -63,12 +63,14 @@ export interface Location {
   asesor_encargado: string | null;
   fuente_sell_out: FuenteSellOut;
   /**
-   * Desde cuándo el cliente cuenta en el universo del piloto ("YYYY-MM-DD").
-   * null = todavía sin cohorte asignada, o migration 020 sin correr: en ambos
-   * casos se trata como vigente desde siempre (ver estabaIncorporado()).
+   * Fecha de alta en la cartera ("YYYY-MM-DD"): la fecha de corte de la carga
+   * de cartera en la que apareció. null = vigente desde siempre (ver
+   * estabaIncorporado()).
    */
   fecha_incorporacion: string | null;
-  /** Tanda de incorporación ("Piloto original", "Indirecto Cumaná", "Ampliación"). */
+  /** Fecha desde la que ya no es cartera (no vino en una carga posterior). null = sigue en cartera. */
+  fecha_baja?: string | null;
+  /** Corte con el que entró ("Alta 21-01-2027") o "Fuera de cartera". */
   cohorte: string | null;
   lat: number | null;
   lng: number | null;
@@ -80,6 +82,8 @@ export interface Product {
   id: string;
   name: string;
   brand: string;
+  /** Código de categoría SAP del reporte de Venta Acumulada (p. ej. AL04), para la Carga Proxy. */
+  categoria_sap?: string | null;
 }
 
 export interface Variant {
@@ -271,11 +275,8 @@ export interface ParsedCarteraRow {
   /** "Segmento de Clientes 2" de la Cartera Consolidada. "" si la columna no está. */
   segmento_cliente: string;
   /**
-   * Fecha de incorporación explícita del archivo ("YYYY-MM-DD"), si el archivo
-   * trae la columna. Es un OVERRIDE opcional: normalmente la fecha se deriva
-   * de la regla por grupo vendedor (ver src/lib/cohortes.ts), y esta columna
-   * solo existe para casos puntuales que no encajen en la regla. null = usar
-   * la regla.
+   * Fecha de alta explícita del archivo ("YYYY-MM-DD"), si el archivo trae la
+   * columna. Pisa la fecha de corte elegida al subir, solo para ese cliente.
    */
   fecha_incorporacion: string | null;
 }
@@ -288,30 +289,6 @@ export interface CarteraParseResult {
   headers?: string[];
   /** true si se reconoció la columna de segmento de cartera. */
   segmentoDetectado?: boolean;
-}
-
-// ════════════════════════════════════════════════════════════════
-// Reporte SAP N7_V_SD85_WEB_001_OP (Efectividad de Visita / Motivos de No
-// Venta) — export "Web Page, Single File" de SAP BW (MHTML .xls). Una fila
-// por cliente + material + justificación, con 3 % de efectividad. No trae
-// fecha. Ver src/lib/sap-mhtml-parser.ts y migración 011.
-// ════════════════════════════════════════════════════════════════
-
-export type MotivoNoVentaTipo = "NO_ACTIVACION" | "NO_RECOMPRA" | "VENTA_EFECTIVA";
-
-export interface ParsedSapEfectividadRow {
-  sap_code: string;
-  client_name: string;
-  material_name: string;
-  justificacion: string; // motivo crudo ("Venta Efectiva", "NVE - Sin pedido PIM", …)
-  efectividad_visita: number;
-  efectividad_pedidos: number;
-  efectividad_ventas: number;
-}
-
-export interface SapEfectividadParseResult {
-  valid: ParsedSapEfectividadRow[];
-  errors: ParseError[];
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -331,54 +308,6 @@ export interface ParsedModeloRow {
 
 export interface ModeloParseResult {
   valid: ParsedModeloRow[];
-  errors: ParseError[];
-}
-
-export interface SapDispatch {
-  id: string;
-  created_at: string;
-  upload_batch_id: string;
-  location_id: string;
-  variant_id: string | null;
-  quantity: number;
-  dispatch_date: string;
-  location?: Location;
-}
-
-export interface ParsedDispatchRow {
-  sap_code: string;
-  variant_sku?: string;
-  quantity: number;
-  dispatch_date: string;
-}
-
-export interface DispatchesParseResult {
-  valid: ParsedDispatchRow[];
-  errors: ParseError[];
-}
-
-export interface SellOutReportado {
-  id: string;
-  created_at: string;
-  upload_batch_id: string;
-  location_id: string;
-  variant_id: string | null;
-  fecha_inicio: string;
-  fecha_fin: string;
-  volumen: number;
-  location?: Location;
-}
-
-export interface ParsedSellOutReportadoRow {
-  sap_code: string;
-  variant_sku?: string;
-  fecha_inicio: string;
-  fecha_fin: string;
-  volumen: number;
-}
-
-export interface SellOutReportadoParseResult {
-  valid: ParsedSellOutReportadoRow[];
   errors: ParseError[];
 }
 

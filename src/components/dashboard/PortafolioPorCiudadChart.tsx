@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { PortafolioPorCiudadRow } from "@/lib/mavesa-queries";
+import type { PortafolioPorCiudadRow } from "@/lib/comparativas-proxy";
 
 // Totales acumulados HASTA LA FECHA de Panquecitas, Margarina y Mayonesa por
 // ciudad (sector), con un toggle para sumar Harina PAN a la comparación —
@@ -10,14 +10,14 @@ import type { PortafolioPorCiudadRow } from "@/lib/mavesa-queries";
 //
 // Eje X = categoría, color = ciudad (integrado en un solo grupo de barras
 // por categoría, en vez de un grupo de barras por ciudad) — así se compara
-// directamente Cumaná vs. Cabudare para cada categoría. El % (cuando
+// directamente Cumaná vs. Barquisimeto para cada categoría. El % (cuando
 // comoPct está activo) sigue siendo "participación de esa categoría en el
 // volumen total DE ESA CIUDAD" — cada color sigue sumando 100% a lo ancho
 // del eje X, solo cambia cómo se agrupan visualmente las barras.
 
 const COLOR_POR_SECTOR: Record<string, string> = {
   cumana: "#1a65bd",
-  barquisimeto_este: "#f59e0b",
+  barquisimeto: "#f59e0b",
 };
 
 const Inner = dynamic(

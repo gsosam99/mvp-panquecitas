@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { rangoDeParams } from "@/lib/rango";
 import { requireDashboard } from "@/lib/session";
 import { AdminExecutionDashboard } from "@/components/dashboard/AdminExecutionDashboard";
 import { DiennStrategicDashboard } from "@/components/dashboard/DiennStrategicDashboard";
@@ -11,12 +12,16 @@ export const revalidate = 300;
 // de Sell-in ni el ratio Panquecitas/HMP, por lo que cada rama solo importa
 // y ejecuta las queries que le corresponden — la restricción ocurre en el
 // servidor, no ocultando datos en el cliente.
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const session = await requireDashboard();
 
   if (session.role === "ADMIN") {
     return <AdminExecutionDashboard />;
   }
 
-  return <DiennStrategicDashboard />;
+  return <DiennStrategicDashboard rango={rangoDeParams(await searchParams)} />;
 }

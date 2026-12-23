@@ -2,14 +2,19 @@ import { createSupabaseServiceClient } from "@/lib/supabase/server";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { PRODUCT_IDS } from "@/data/catalog";
 import { contarDiasHabiles } from "@/lib/business-days";
-import { todayISO } from "@/lib/date-buckets";
+import { fechaCorte } from "@/lib/rango";
 import { getActivacionAjustada, type ActivacionAjustadaResult } from "@/lib/dienn-queries";
 import { foldSegmento } from "@/lib/segmentos";
-import { getUniverseLocations, sectorGroup, vigentesAl, type Sector } from "@/lib/universe";
+import { getUniverseLocations, getVolumenLocations, sectorGroup, vigentesAl, type Sector } from "@/lib/universe";
+import { PROXY_VENTANA } from "@/lib/proxy-calc";
+import { getCategoriasMapeadas } from "@/lib/proxy-queries";
+import { getSellInFilas } from "@/lib/sell-in";
 import {
+  CIUDADES,
   DIAS_HABILES_MES,
   SIN_TIPO,
   type BqtoFila,
+  type CiudadCompleta,
   type PerfilTipo,
   type ReferenciaActivacion,
 } from "@/lib/bqto-completo";
@@ -17,21 +22,60 @@ import {
 // Lecturas del módulo "Ciudades completas" (ver src/lib/bqto-completo.ts).
 // Nada de esto lo usa el Dashboard principal.
 
-/** Las filas de la última carga. `error` trae el motivo si la tabla no se pudo leer (p. ej. falta el migration 025). */
-export async function getBqto3MFilas(): Promise<{ filas: BqtoFila[]; error: string | null }> {
+/** ¿La oficina de venta del reporte es de esta ciudad? ("BARQUISIMETO ESTE" → barquisimeto). */
+const patronOficina = (ciudad: CiudadCompleta): string => `%${ciudad}%`;
+
+/** Código de categoría SAP de Harina PAN, o null si no está puesto en Productos. */
+const codigoHarinaPan = async (): Promise<string | null> =>
+  (await getCategoriasMapeadas()).find((c) => c.productId === PRODUCT_IDS.HARINA_PAN)?.codigo ?? null;
+
+/** Qué ciudades tienen Harina PAN en el proxy, sin leer todas sus filas. */
+export async function getCiudadesConProxy(): Promise<Set<CiudadCompleta>> {
+  const codigo = await codigoHarinaPan();
+  if (!codigo) return new Set();
   const supabase = createSupabaseServiceClient();
-  try {
-    const filas = await fetchAllRows<BqtoFila>(() =>
+  const hay = await Promise.all(
+    CIUDADES.map(async (ciudad) => {
+      const { data, error } = await supabase
+        .from("proxy_ventas_mes")
+        .select("id")
+        .eq("categoria_sap", codigo)
+        .ilike("oficina_venta", patronOficina(ciudad))
+        .limit(1);
+      if (error) throw error;
+      return (data ?? []).length > 0;
+    })
+  );
+  return new Set(CIUDADES.filter((_, i) => hay[i]));
+}
+
+/** Harina PAN del año de referencia de TODOS los clientes de la ciudad, por mes. */
+export async function getHarinaPanCiudad(ciudad: CiudadCompleta): Promise<BqtoFila[]> {
+  const codigo = await codigoHarinaPan();
+  if (!codigo) return [];
+  const supabase = createSupabaseServiceClient();
+  const [filas, locations] = await Promise.all([
+    fetchAllRows<{ sap_code: string; tipo_cliente: string | null; kg: number; mes: string }>(() =>
       supabase
-        .from("bqto_3m_ventas")
-        .select("ciudad, sap_code, client_name, tipo_cliente, quantity_kg, date_of_sale")
-    );
-    return { filas, error: null };
-  } catch (e) {
-    console.error("[getBqto3MFilas]", e);
-    const detalle = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
-    return { filas: [], error: detalle };
-  }
+        .from("proxy_ventas_mes")
+        .select("id, sap_code, tipo_cliente, kg, mes")
+        .eq("categoria_sap", codigo)
+        .ilike("oficina_venta", patronOficina(ciudad))
+        .gte("mes", PROXY_VENTANA.desde)
+        .lte("mes", PROXY_VENTANA.hasta)
+    ),
+    getVolumenLocations(),
+  ]);
+  // El proxy no guarda el nombre: se toma de la cartera cuando el cliente está en ella.
+  const nombres = new Map(locations.map((l) => [(l.sap_code ?? "").trim(), l.name]));
+  return filas.map((f) => ({
+    ciudad,
+    sap_code: f.sap_code,
+    client_name: nombres.get(f.sap_code.trim()) ?? null,
+    tipo_cliente: f.tipo_cliente,
+    quantity_kg: Number(f.kg),
+    mes: f.mes.slice(0, 10),
+  }));
 }
 
 /** Referencias de activación: el piloto total y cada sector piloto. */
@@ -66,24 +110,13 @@ export interface PerfilPiloto {
  * tiempo de vender.
  */
 export async function getPerfilPiloto(): Promise<PerfilPiloto> {
-  const supabase = createSupabaseServiceClient();
   const [actTotal, actCabudare, actCumana, universo, radar, harinaPan] = await Promise.all([
     getActivacionAjustada(),
-    getActivacionAjustada("barquisimeto_este"),
+    getActivacionAjustada("barquisimeto"),
     getActivacionAjustada("cumana"),
     getUniverseLocations(),
-    fetchAllRows<{ location_id: string; quantity_kg: number; date_of_sale: string }>(() =>
-      supabase
-        .from("sap_sell_in_records")
-        .select("location_id, quantity_kg, date_of_sale")
-        .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-    ),
-    fetchAllRows<{ location_id: string; quantity_kg: number; date_of_sale: string }>(() =>
-      supabase
-        .from("sap_sell_in_records")
-        .select("location_id, quantity_kg, date_of_sale")
-        .eq("product_id", PRODUCT_IDS.HARINA_PAN)
-    ),
+    getSellInFilas(PRODUCT_IDS.PANQUECITAS),
+    getSellInFilas(PRODUCT_IDS.HARINA_PAN),
   ]);
 
   let corte: string | null = null;
@@ -101,7 +134,7 @@ export async function getPerfilPiloto(): Promise<PerfilPiloto> {
     if (kg > 0 && (!c.primera || dia < c.primera)) c.primera = dia;
   }
 
-  const hoy = todayISO();
+  const hoy = fechaCorte();
 
   // Umbral de gigante: la mayor Harina PAN de un cliente de la cartera en un mes.
   const idsCartera = new Set(vigentesAl(universo, hoy).map((l) => l.id));
@@ -151,9 +184,9 @@ export async function getPerfilPiloto(): Promise<PerfilPiloto> {
 
   return {
     referencias: {
-      total: armar("Piloto total (Cumaná + Cabudare)", actTotal),
-      barquisimeto_este: armar("Cabudare", actCabudare, "barquisimeto_este"),
-      cumana: armar("Cumaná (piloto)", actCumana, "cumana"),
+      total: armar("Cumaná + Barquisimeto", actTotal),
+      barquisimeto: armar("Barquisimeto", actCabudare, "barquisimeto"),
+      cumana: armar("Cumaná", actCumana, "cumana"),
     },
     umbralGiganteMes,
   };

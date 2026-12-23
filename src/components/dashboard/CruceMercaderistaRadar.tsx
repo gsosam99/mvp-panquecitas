@@ -16,7 +16,6 @@ import {
   COBERTURA_MEDIA_DIAS,
   MUESTRA_MINIMA_SEGMENTO,
   NIVELES_FUERA_DE_ESCALA,
-  PERIODO_MINIMO_DIAS,
   ORDEN_NIVELES,
   rangoNivel,
   resumirRotacion,
@@ -55,7 +54,7 @@ const TOP_MENOR_ROTACION = 100;
 /** Hojas del Excel de menor rotación, en este orden. */
 const CIUDADES_EXCEL: [Sector, string][] = [
   ["cumana", "Cumaná"],
-  ["barquisimeto_este", "Cabudare"],
+  ["barquisimeto", "Barquisimeto"],
 ];
 /** Tope visual de la barra de cobertura; la etiqueta muestra el valor real. */
 const TOPE_GRAFICO_DIAS = 60;
@@ -277,7 +276,7 @@ export function CruceMercaderistaRadar({
   const hojasMenorRotacion = useMemo<ExcelSheetSpec<CruceInventarioRadarRow>[]>(() => {
     const columnasCiudad: ExcelColumn<CruceInventarioRadarRow>[] = [
       { header: "Número de cliente", value: (r) => r.sapCode, width: 16 },
-      { header: "Ciudad", value: (r) => (r.sector === "cumana" ? "Cumaná" : "Cabudare"), width: 12 },
+      { header: "Ciudad", value: (r) => (r.sector === "cumana" ? "Cumaná" : "Barquisimeto"), width: 12 },
       { header: "Grupo vendedor", value: (r) => r.grupoVendedor ?? "", width: 14 },
       { header: "Modelo", value: (r) => r.esquema ?? "", width: 12 },
       { header: "Nombre", value: (r) => r.name, width: 38 },
@@ -300,14 +299,6 @@ export function CruceMercaderistaRadar({
       <CardHeader className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between space-y-0">
         <div>
           <CardTitle>Rotación de Panquecitas por PDV y segmento — Mercaderistas vs Radar</CardTitle>
-          <p className="text-xs text-slate-400 mt-1">
-            Por cada PDV visitado: lo que <span className="font-medium">tenía disponible</span> (inventario de la
-            visita anterior + lo que le llegó por Radar) menos lo que{" "}
-            <span className="font-medium">contó el mercaderista</span> en su última visita es lo vendido en ese
-            período. Con una sola visita, el período empieza en su primer pedido por Radar con inventario 0. Los{" "}
-            <span className="font-medium">días hábiles de cobertura</span> (inventario ÷ ritmo de venta) ubican al PDV en la
-            escala. {filtroTexto}.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <div className="flex rounded-lg border border-slate-200 overflow-hidden text-xs font-medium">
@@ -513,9 +504,8 @@ export function CruceMercaderistaRadar({
                 Rotación ponderada de la lista
               </p>
               <p className="text-[11px] text-slate-400 mb-2">
-                {promedioLista.pdvValidos} PDV de la lista actual
-                {filtroNivel !== "TODOS" ? ` (${NIVELES_ROTACION[filtroNivel].label})` : ""} · cada PDV pesa según sus
-                kilos
+                {promedioLista.pdvValidos} PDV
+                {filtroNivel !== "TODOS" ? ` (${NIVELES_ROTACION[filtroNivel].label})` : ""}
                 {promedioLista.pdv > promedioLista.pdvValidos
                   ? ` · ${promedioLista.pdv - promedioLista.pdvValidos} fuera de la escala no entran`
                   : ""}
@@ -528,7 +518,7 @@ export function CruceMercaderistaRadar({
                     <p className="text-[11px] uppercase tracking-wide text-slate-400">Cobertura</p>
                     <p className="text-xl font-bold text-slate-900">{dias(promedioLista.coberturaDias)}</p>
                     <p className="text-xs text-slate-500">
-                      {promedioLista.nivel ? NIVELES_ROTACION[promedioLista.nivel].label : "—"} · Σ inventario ÷ Σ ritmo
+                      {promedioLista.nivel ? NIVELES_ROTACION[promedioLista.nivel].label : "—"}
                     </p>
                   </div>
                   <div>
@@ -658,29 +648,6 @@ export function CruceMercaderistaRadar({
             )}
           </>
         )}
-
-        <p className="text-xs text-slate-400 mt-3">
-          <span className="font-medium text-slate-600">Vendido</span> = inventario al inicio + Radar de Panquecitas del
-          período − inventario contado en la última visita (anaquel 400 g y 800 g + depósito).{" "}
-          <span className="font-medium text-slate-600">Inicio</span>: la visita anterior más reciente con al menos{" "}
-          {PERIODO_MINIMO_DIAS} días hábiles de distancia; si no hay, el primer pedido por Radar con inventario 0 (antes de su
-          primer pedido el PDV no tenía Panquecitas). Con menos de {PERIODO_MINIMO_DIAS} días hábiles el período es corto y no se
-          clasifica.
-          Un pedido con la misma fecha de la visita se toma como posterior al conteo.{" "}
-          <span className="font-medium text-slate-600">Días hábiles</span>: lunes a viernes entre el inicio y el día
-          de la visita (sin contarlo). <span className="font-medium text-slate-600">Cobertura</span> = inventario ÷ ritmo
-          de venta por día hábil. <span className="font-medium text-slate-600">Ponderado</span>: se suma primero y se divide
-          después, así cada PDV pesa según sus kilos — cobertura = Σ inventario ÷ Σ ritmo; % vendido = Σ vendido ÷ Σ
-          disponible; período = Σ (días × disponible) ÷ Σ disponible. Los PDV sin movimiento entran con su inventario y
-          ritmo 0.{" "}
-          <span className="font-medium text-slate-600">Sin movimiento</span>: el mercaderista contó exactamente lo
-          disponible; si además repite el conteo de la visita anterior se marca como conteo repetido.{" "}
-          <span className="font-medium text-slate-600">Fuera de la escala</span> (no suman en los totales): datos
-          inconsistentes y períodos cortos. Los PDV de modelo indirecto se miden igual: su Radar es la venta de la
-          franquiciada o distribuidora a ese PDV. De {data.visitados} PDV visitados,{" "}
-          {data.visitadosSinCompraPrevia} no tenían producto disponible en el período (sin compra por Radar antes de la
-          visita) y no se pueden medir.
-        </p>
       </CardContent>
     </Card>
   );

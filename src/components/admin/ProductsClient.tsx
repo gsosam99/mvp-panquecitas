@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,26 +35,15 @@ type VariantForm = { name: string; type: VariantType; presentation_kg: string; u
 const EMPTY_VARIANT: VariantForm = { name: "", type: "BULTO", presentation_kg: "", units_per_bulk: "1" };
 
 export function ProductsClient({ initialProducts }: Props) {
-  const [products, setProducts] = useState<ProductWithVariants[]>(initialProducts);
+  // Sin estado propio: router.refresh() vuelve a renderizar la página del
+  // servidor y llegan los productos nuevos por props.
+  const products = initialProducts;
+  const router = useRouter();
   const [variantModal, setVariantModal] = useState<{ productId: string; product: string } | null>(null);
   const [editVariant, setEditVariant] = useState<Variant | null>(null);
   const [variantForm, setVariantForm] = useState<VariantForm>(EMPTY_VARIANT);
   const [saving, setSaving] = useState(false);
   const [deleteVariant, setDeleteVariant] = useState<Variant | null>(null);
-
-  const refresh = useCallback(async () => {
-    const res = await fetch("/api/products-data");
-    const data = await res.json() as { products: ProductWithVariants[] };
-    setProducts(data.products ?? []);
-  }, []);
-
-  // Inline refresh from DB directly — no dedicated GET endpoint needed
-  const refreshLocal = useCallback(async () => {
-    const res = await fetch("/api/variants", { method: "GET" }).catch(() => null);
-    if (!res) return;
-    // Re-fetch products page data
-    window.location.reload();
-  }, []);
 
   function openAddVariant(product: ProductWithVariants) {
     setVariantForm(EMPTY_VARIANT);
@@ -103,7 +93,7 @@ export function ProductsClient({ initialProducts }: Props) {
       if (!res.ok) { toast.error(data.error ?? "Error al guardar"); return; }
       toast.success(editVariant ? "Variante actualizada" : "Variante creada");
       setVariantModal(null);
-      window.location.reload();
+      router.refresh();
     } finally { setSaving(false); }
   }
 
@@ -116,7 +106,7 @@ export function ProductsClient({ initialProducts }: Props) {
       if (!res.ok) { toast.error(data.error ?? "Error al eliminar"); return; }
       toast.success("Variante eliminada");
       setDeleteVariant(null);
-      window.location.reload();
+      router.refresh();
     } finally { setSaving(false); }
   }
 
@@ -135,6 +125,7 @@ export function ProductsClient({ initialProducts }: Props) {
                 <div>
                   <CardTitle className="text-lg">{product.name}</CardTitle>
                   <p className="text-sm text-muted-foreground mt-0.5">{product.brand}</p>
+                  <CategoriaSapForm productId={product.id} inicial={product.categoria_sap ?? ""} />
                 </div>
                 <Button size="sm" onClick={() => openAddVariant(product)}>+ Variante</Button>
               </div>
@@ -243,6 +234,56 @@ export function ProductsClient({ initialProducts }: Props) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/** Código de categoría SAP del producto, para asignarle las filas de la Carga Proxy. */
+function CategoriaSapForm({ productId, inicial }: { productId: string; inicial: string }) {
+  const router = useRouter();
+  const [valor, setValor] = useState(inicial);
+  const [guardando, setGuardando] = useState(false);
+  const cambio = valor.trim().toUpperCase() !== inicial;
+
+  async function guardar() {
+    setGuardando(true);
+    try {
+      const res = await fetch(`/api/products/${productId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ categoria_sap: valor }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? "No se pudo guardar");
+        return;
+      }
+      toast.success("Categoría SAP guardada");
+      router.refresh();
+    } catch {
+      toast.error("Error de conexión");
+    } finally {
+      setGuardando(false);
+    }
+  }
+
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <label htmlFor={`categoria-${productId}`} className="text-xs text-slate-500">
+        Categoría SAP (proxy)
+      </label>
+      <input
+        id={`categoria-${productId}`}
+        value={valor}
+        onChange={(e) => setValor(e.target.value)}
+        placeholder="AL04"
+        className="w-24 rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs uppercase text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200"
+      />
+      {cambio && (
+        <Button size="sm" variant="outline" onClick={guardar} disabled={guardando}>
+          {guardando ? "Guardando…" : "Guardar"}
+        </Button>
+      )}
     </div>
   );
 }

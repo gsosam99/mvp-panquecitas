@@ -1,15 +1,13 @@
+import { cache } from "react";
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
+import { enRango, fechaCorte, inicioConteo } from "@/lib/rango";
 import { getSellInFilas, getSellInFilasDe } from "@/lib/sell-in";
 import { fetchAllRows, fetchAllRowsChunked } from "@/lib/supabase/fetch-all";
 import { PRODUCT_IDS, VARIANT_IDS } from "@/data/catalog";
 import { PVP_TARGETS, PVP_TOLERANCE } from "@/data/pvp-thresholds";
 import {
   DIAS_HABILES_POR_SEMANA,
-  DIAS_HABILES_3M,
-  PERIODO_3M_DESDE,
-  PERIODO_3M_HASTA,
   contarDiasHabiles,
-  diasHabilesEntre,
   siguienteDiaHabil,
 } from "@/lib/business-days";
 import { getBcvRateLookup, precioVisitaEnUsd } from "@/lib/bcv";
@@ -21,12 +19,10 @@ import {
   getUniverseLocations,
   getVolumenLocations,
   esFueraDeCartera,
-  COHORTE_PILOTO_ORIGINAL,
   type Sector,
 } from "@/lib/universe";
 import {
   bucketEndDate,
-  todayISO,
   bucketKeyFor,
   bucketLabelFor,
   panBucketKeyFor,
@@ -34,15 +30,9 @@ import {
   type PanComparisonGranularity,
   type TimeGranularity,
 } from "@/lib/date-buckets";
-import {
-  esAmpliacionFranquiciados,
-  estabaIncorporado,
-  sinAmpliacionFranquiciados,
-  vigentesAl,
-} from "@/lib/cohortes";
+import { estabaIncorporado, vigentesAl } from "@/lib/cohortes";
 import {
   DISTRIBUIDORAS_INTERMEDIARIAS_SAP_CODES,
-  FRANQUICIADAS_CUMANA_2_SAP_CODES,
   FRANQUICIADAS_INDIRECTO_SAP_CODES,
 } from "@/lib/sectors";
 import { esSegmentoSinAlimentos, SEGMENTO_SIN_DATO } from "@/lib/segmentos";
@@ -57,6 +47,65 @@ export type { PanComparisonGranularity, TimeGranularity };
 // cifras de Sell-in y al ratio Panquecitas/HMP.
 // ────────────────────────────────────────────────────────────────
 
+// ── Lecturas compartidas ───────────────────────────────────────────
+// Una sola lectura por request para los tres cortes (Total y cada ciudad), ya
+// recortada al rango de fechas elegido en el dashboard. Ver src/lib/rango.ts.
+
+interface VisitaMercaderista {
+  id: string;
+  location_id: string;
+  created_at: string;
+  deposit_access: boolean;
+  total_units_anaquel: number | null;
+  product_location: string[] | null;
+  product_location_other: string | null;
+  pop_price_tag: boolean | null;
+  price_400: number | null;
+  price_400_na: boolean | null;
+  price_800: number | null;
+  price_800_na: boolean | null;
+}
+
+/** Visitas de mercaderistas del rango, de la más reciente a la más vieja. */
+const leerVisitas = cache(async (): Promise<readonly VisitaMercaderista[]> => {
+  const supabase = createSupabaseServiceClient();
+  const filas = await fetchAllRows<VisitaMercaderista>(() =>
+    supabase
+      .from("mercaderista_visits")
+      .select(
+        "id, location_id, created_at, deposit_access, total_units_anaquel, product_location, product_location_other, pop_price_tag, price_400, price_400_na, price_800, price_800_na"
+      )
+  );
+  return filas
+    .filter((v) => enRango(v.created_at))
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+});
+
+interface FilaPedidoFacturado {
+  location_id: string;
+  fecha: string;
+  cantidad_pedido_kg: number;
+  cantidad_facturada_kg: number;
+}
+
+/** Pedidos y Facturado de Panquecitas del rango. */
+const leerPedidosFacturados = cache(async (): Promise<readonly FilaPedidoFacturado[]> => {
+  const supabase = createSupabaseServiceClient();
+  const filas = await fetchAllRows<FilaPedidoFacturado>(() =>
+    supabase
+      .from("sap_pedidos_facturados")
+      .select("location_id, fecha, cantidad_pedido_kg, cantidad_facturada_kg")
+      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
+  );
+  return filas
+    .filter((f) => enRango(f.fecha))
+    .map((f) => ({
+      ...f,
+      cantidad_pedido_kg: Number(f.cantidad_pedido_kg),
+      cantidad_facturada_kg: Number(f.cantidad_facturada_kg),
+    }));
+});
+
 // ── Filtro reactivo de segmento (Tabs TOTAL / sector) ──────────────
 // Todas las queries de abajo aceptan un `sector` opcional: sin filtro
 // (TOTAL) o acotado a un sector (Barquisimeto Este / Cumaná). Ver
@@ -67,7 +116,7 @@ async function getUniverseLocationIds(sector?: Sector): Promise<Set<string>> {
   const filtered = sector ? universo.filter((l) => sectorGroup(l.oficina_venta) === sector) : universo;
   // Scope de "ahora mismo": los clientes de una tanda con fecha de
   // incorporación futura todavía no son cartera. Ver src/lib/cohortes.ts.
-  return new Set(vigentesAl(filtered, todayISO()).map((l) => l.id));
+  return new Set(vigentesAl(filtered, fechaCorte()).map((l) => l.id));
 }
 
 /**
@@ -100,91 +149,8 @@ async function getPedidosFacturadosLocationIds(sector?: Sector): Promise<Set<str
  * (Material POP, Cobertura) a clientes reales que venden.
  */
 async function getCompradorLocationIds(): Promise<Set<string>> {
-  const supabase = createSupabaseServiceClient();
   const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0));
   return new Set(((data ?? []) as { location_id: string }[]).map((r) => r.location_id));
-}
-
-// ── 1. Volumen facturado / 1b. Volumen pedido / 3. Mix de Producto ─────
-// Las tres cifras (facturado, pedido total, y el desglose por presentación
-// 400g/800g) se calculan de UNA sola pasada sobre sap_pedidos_facturados
-// (reporte "Pedidos y Facturado"), para que la suma de las presentaciones
-// del Mix de Producto coincida siempre, exactamente, con el total global.
-//
-// IMPORTANTE — separación de fuentes (ver migración 010 y decisión con
-// Alejandro, 07-08-2026): "Pedidos y Facturado" y "Carga Radar" son dos
-// procesos de venta distintos y sus cifras NO se mezclan ni se suman:
-//   - sap_pedidos_facturados → Cantidad Pedido / Cantidad Facturada según
-//     SAP (este bloque). Alimenta las tarjetas "Total ton pedidas" y
-//     "Total Ton" (facturado) y el Mix de Producto.
-//   - sap_sell_in_records → EXCLUSIVO de Carga Radar (getVolumenRadarAcumulado
-//     más abajo), lo real despachado/confirmado en el anaquel.
-
-interface VentasPorPresentacion {
-  facturadaKgByVariant: Record<PresentacionMix, number>;
-  facturadaKgTotal: number;
-  /** Cantidad Pedido por presentación, cruda del reporte SAP (no es facturado + pendiente calculado). */
-  pedidaKgByVariant: Record<PresentacionMix, number>;
-  pedidaKgTotal: number;
-}
-
-async function getVentasPorPresentacion(sector?: Sector): Promise<VentasPorPresentacion> {
-  const supabase = createSupabaseServiceClient();
-  const ids = await getPedidosFacturadosLocationIds(sector);
-
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_pedidos_facturados")
-      .select("cantidad_pedido_kg, cantidad_facturada_kg, location_id, variant_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .not("variant_id", "is", null)
-  );
-
-  const facturadaKgByVariant: Record<PresentacionMix, number> = { "400g": 0, "800g": 0 };
-  const pedidaKgByVariant: Record<PresentacionMix, number> = { "400g": 0, "800g": 0 };
-  for (const r of (data ?? []) as {
-    cantidad_pedido_kg: number;
-    cantidad_facturada_kg: number;
-    location_id: string;
-    variant_id: string;
-  }[]) {
-    if (!ids.has(r.location_id)) continue;
-    const presentacion = VARIANT_TO_PRESENTACION[r.variant_id];
-    if (!presentacion) continue;
-    facturadaKgByVariant[presentacion] += r.cantidad_facturada_kg;
-    pedidaKgByVariant[presentacion] += r.cantidad_pedido_kg;
-  }
-
-  return {
-    facturadaKgByVariant,
-    facturadaKgTotal: facturadaKgByVariant["400g"] + facturadaKgByVariant["800g"],
-    pedidaKgByVariant,
-    pedidaKgTotal: pedidaKgByVariant["400g"] + pedidaKgByVariant["800g"],
-  };
-}
-
-/** "Volumen facturado" — tarjeta alimentada exclusivamente por Pedidos y Facturado (Cantidad Facturada). */
-export async function getTotalToneladas(sector?: Sector): Promise<number> {
-  const { facturadaKgTotal } = await getVentasPorPresentacion(sector);
-  return Math.round((facturadaKgTotal / 1000) * 100) / 100;
-}
-
-/** "Tarjeta de pedidos" — Cantidad Pedido cruda de Pedidos y Facturado, sin filtrar por variant_id. */
-export async function getTotalToneladasPedidas(sector?: Sector): Promise<number> {
-  const ids = await getPedidosFacturadosLocationIds(sector);
-  const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_pedidos_facturados")
-      .select("cantidad_pedido_kg, location_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-  );
-
-  let pedidaKgTotal = 0;
-  for (const r of (data ?? []) as { cantidad_pedido_kg: number; location_id: string }[]) {
-    if (ids.has(r.location_id)) pedidaKgTotal += r.cantidad_pedido_kg;
-  }
-  return Math.round((pedidaKgTotal / 1000) * 100) / 100;
 }
 
 /**
@@ -196,13 +162,7 @@ export async function getTotalToneladasPedidas(sector?: Sector): Promise<number>
  * distinta y subcontaba. Por ciudad sí se acota a los PDV de ese sector.
  */
 export async function getTotalFacturadoToneladas(sector?: Sector): Promise<number> {
-  const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_pedidos_facturados")
-      .select("cantidad_facturada_kg, location_id")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-  );
+  const data = [...(await leerPedidosFacturados())];
   const rows = (data ?? []) as { cantidad_facturada_kg: number; location_id: string }[];
 
   const ids = sector ? await getPedidosFacturadosLocationIds(sector) : null;
@@ -234,17 +194,12 @@ function esHpmVigente(productId: string, dateOfSale: string): boolean {
 // vendedores del modelo indirecto atendieron por fuera de la lista y que
 // venden de verdad (Alejandro, 22-08-2026). Sus toneladas quedan
 // documentadas, pero no cuentan como clientes en ninguna tasa — para eso
-// están getUniverseLocations() y el resto de los denominadores. Se devuelven
-// además por separado para poder mostrarlas explícitas en la tarjeta y que
-// nadie tenga que adivinar por qué este total no calza con los gráficos por
-// segmento. Ver COHORTE_FUERA_DE_CARTERA en cohortes.ts.
+// están getUniverseLocations() y el resto de los denominadores. Por eso este
+// total puede quedar por encima de la suma de los gráficos por segmento. Ver
+// COHORTE_FUERA_DE_CARTERA en cohortes.ts.
 export interface VolumenRadarAcumulado {
   panquecitasTon: number;
   harinaPanTon: number;
-  /** Parte de panquecitasTon que viene de clientes fuera de la cartera. */
-  fueraDeCarteraTon: number;
-  /** Cuántos clientes fuera de cartera aportaron ese volumen. */
-  fueraDeCarteraClientes: number;
 }
 
 /**
@@ -264,7 +219,7 @@ async function getScopeVolumen(
 ): Promise<{ cartera: Map<string, string | null>; fuera: Set<string> }> {
   const locations = await getVolumenLocations();
   const delSector = sector ? locations.filter((l) => sectorGroup(l.oficina_venta) === sector) : locations;
-  const vigentes = vigentesAl(delSector, todayISO());
+  const vigentes = vigentesAl(delSector, fechaCorte());
   return {
     // Map y no Set: se necesita la fecha de incorporación para descartar las
     // ventas anteriores a ella, igual que hacen las series.
@@ -278,13 +233,10 @@ async function getScopeVolumen(
 export async function getVolumenRadarAcumulado(sector?: Sector): Promise<VolumenRadarAcumulado> {
   const { cartera: idsCartera, fuera: idsFuera } = await getScopeVolumen(sector);
 
-  const supabase = createSupabaseServiceClient();
   const data = await getSellInFilasDe([PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN]);
 
   let panquecitasKg = 0;
   let harinaPanKg = 0;
-  let fueraKg = 0;
-  const clientesFuera = new Set<string>();
 
   for (const r of (data ?? []) as readonly {
     quantity_kg: number;
@@ -304,13 +256,7 @@ export async function getVolumenRadarAcumulado(sector?: Sector): Promise<Volumen
     if (!esPanquecitas && !esFuera && !estabaIncorporado(idsCartera.get(r.location_id), r.date_of_sale.slice(0, 10)))
       continue;
 
-    if (esPanquecitas) {
-      panquecitasKg += r.quantity_kg;
-      if (esFuera) {
-        fueraKg += r.quantity_kg;
-        clientesFuera.add(r.location_id);
-      }
-    }
+    if (esPanquecitas) panquecitasKg += r.quantity_kg;
     // HPM: solo cargas a partir de HPM_RADAR_DESDE (ver nota arriba).
     else if (r.product_id === PRODUCT_IDS.HARINA_PAN && esHpmVigente(r.product_id, r.date_of_sale))
       harinaPanKg += r.quantity_kg;
@@ -319,8 +265,6 @@ export async function getVolumenRadarAcumulado(sector?: Sector): Promise<Volumen
   return {
     panquecitasTon: Math.round((panquecitasKg / 1000) * 100) / 100,
     harinaPanTon: Math.round((harinaPanKg / 1000) * 100) / 100,
-    fueraDeCarteraTon: Math.round((fueraKg / 1000) * 100) / 100,
-    fueraDeCarteraClientes: clientesFuera.size,
   };
 }
 
@@ -344,12 +288,7 @@ async function getInventarioDepositoKg(sector?: Sector): Promise<number> {
   const ids = await getUniverseLocationIds(sector);
 
   // Última visita (con acceso a depósito) por PDV.
-  const visitsData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("id, location_id, created_at, deposit_access")
-      .order("created_at", { ascending: false })
-  );
+  const visitsData = [...(await leerVisitas())];
 
   const lastVisitByLocation = new Map<string, string>();
   for (const v of (visitsData ?? []) as { id: string; location_id: string; deposit_access: boolean }[]) {
@@ -393,7 +332,6 @@ const RUNNING_VENTANA_MESES = 2;
 const SEMANAS_POR_MES = 4.345;
 
 export async function getRunningVentas(sector?: Sector): Promise<RunningVentasResult> {
-  const supabase = createSupabaseServiceClient();
   const ids = await getUniverseLocationIds(sector);
   const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
 
@@ -476,16 +414,7 @@ export async function getRecompraFranquiciados(sector?: Sector): Promise<Recompr
   );
   if (ids.size === 0) return { total: 0, compradoras: 0, conRecompra: 0, recompraPct: 0 };
 
-  const data = await fetchAllRowsChunked<unknown>(
-    (lote) =>
-      supabase
-        .from("sap_pedidos_facturados")
-        .select("location_id, fecha")
-        .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-        .gt("cantidad_facturada_kg", 0)
-        .in("location_id", lote),
-    Array.from(ids)
-  );
+  const data = (await leerPedidosFacturados()).filter((r) => r.cantidad_facturada_kg > 0 && ids.has(r.location_id));
 
   const fechasByLoc = new Map<string, Set<string>>();
   for (const r of (data ?? []) as { location_id: string; fecha: string }[]) {
@@ -532,7 +461,6 @@ const VARIANT_TO_PRESENTACION: Record<string, PresentacionMix> = {
 
 /** Kg de Radar (Carga Radar) por presentación 400g/800g — la fuente real del anaquel. */
 async function getRadarKgByPresentacion(sector?: Sector): Promise<Record<PresentacionMix, number>> {
-  const supabase = createSupabaseServiceClient();
   const ids = await getUniverseLocationIds(sector);
 
   const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.variant_id !== null));
@@ -573,7 +501,7 @@ export async function getMixProducto(sector?: Sector): Promise<MixProductoTonPoi
 // El denominador del piloto era una constante fija (358) porque la cartera se
 // asumía inmutable. Ya no lo es: se amplió el 14-08-2026 (indirecto Cumaná) y
 // el 24-08-2026 (resto de la cartera consolidada). Ahora sale de contar los
-// clientes VIGENTES a la fecha de corte — todayISO() para las tarjetas, el
+// clientes VIGENTES a la fecha de corte — fechaCorte() para las tarjetas, el
 // cierre del bucket para cada punto de una serie. Ver src/lib/cohortes.ts y
 // migration 020_fecha_incorporacion.sql.
 
@@ -607,7 +535,6 @@ async function getPanVsHarinaPanUniverse(
   const porId = new Map(universoFiltrado.map((l) => [l.id, l.fecha_incorporacion ?? null]));
   if (poblacion === "universo" || porId.size === 0) return porId;
 
-  const supabase = createSupabaseServiceClient();
   const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0));
 
   const compradorIds = new Set(data.map((r) => r.location_id));
@@ -650,7 +577,6 @@ export async function getPanVsHarinaPan(
   const incorporacionPorId = await getPanVsHarinaPanUniverse(sector, poblacion);
   if (incorporacionPorId.size === 0) return empty;
 
-  const supabase = createSupabaseServiceClient();
   const data = await getSellInFilasDe([PRODUCT_IDS.PANQUECITAS, PRODUCT_IDS.HARINA_PAN]);
 
   const rows = ((data ?? []) as readonly { location_id: string; product_id: string; quantity_kg: number; date_of_sale: string }[])
@@ -700,7 +626,7 @@ export async function getPenetracionRadarVsHpm(sector?: Sector): Promise<Penetra
   // incorporados hoy. Una tanda con fecha futura (la Ampliación arranca el
   // 24-08-2026) no entra al denominador hasta que llega su fecha, así que la
   // penetración no se diluye antes de que esos clientes puedan comprar.
-  const universo = vigentesAl(delSector, todayISO());
+  const universo = vigentesAl(delSector, fechaCorte());
   const ids = new Set(universo.map((l) => l.id));
   const denom = universo.length;
 
@@ -814,7 +740,7 @@ export async function getActivacionAjustada(sector?: Sector): Promise<Activacion
   const delSector = sector ? universoTotal.filter((l) => sectorGroup(l.oficina_venta) === sector) : universoTotal;
   // Mismo denominador que getPenetracionRadarVsHpm: la cartera vigente HOY.
   // Una tanda con fecha futura no entra hasta que llega su fecha.
-  const universo = vigentesAl(delSector, todayISO());
+  const universo = vigentesAl(delSector, fechaCorte());
   if (universo.length === 0) return ACTIVACION_AJUSTADA_VACIA;
 
   // "Activo" con el mismo criterio que la tarjeta de activación y que el
@@ -904,1201 +830,47 @@ export async function getActivacionAjustada(sector?: Sector): Promise<Activacion
   };
 }
 
-// ── 4c. Venta acumulada, Recompra y Activación (combo temporal) ────
-// Alimenta el gráfico combinado (barras + 2 líneas, doble eje) que
-// reemplaza al antiguo "Evolución de Penetración y Tasa de Recompra".
-// Todo desde Carga Radar (sap_sell_in_records) de Panquecitas, acumulado
-// en el tiempo (running total), para Día / Semana / Mes:
-//   - ventaAcumuladaKg (barras, eje kg): Σ Radar hasta el bucket.
-//   - recompraPct (línea): tasa de clientes recurrentes — clientes con ≥2 FECHAS
-//     distintas de venta Radar (tabla radar_ventas_fechas) ÷ clientes con al
-//     menos una. Conteo de clientes únicos, no de ventas.
-//     Necesita el migration 013 y re-cargar los reportes de Radar.
-//   - activacionPct (línea): clientes activados (Radar>0) / cartera VIGENTE
-//     al cierre de ese bucket (no una cartera fija). La cartera creció el
-//     14-08 y el 24-08-2026; con un denominador fijo, las semanas anteriores
-//     a esas fechas se dividirían entre clientes que todavía no existían y la
-//     serie histórica entera se hundiría. Ver src/lib/cohortes.ts.
+// ── 4c. Recompra foco ──────────────────────────────────────────────
+// Clientes de segmentos foco con 2 o más días distintos de compra ÷ clientes
+// de segmentos foco con al menos uno, dentro del rango de fechas elegido. Los
+// "Sin segmento" cuentan como foco, igual que en el resto del dashboard.
 
-export interface VentaRecompraActivacionPoint {
-  bucket: string;
-  label: string;
-  ventaAcumuladaKg: number;
-  recompraPct: number;
-  /**
-   * Recompra FOCO: la misma tasa de clientes recurrentes, pero contando solo
-   * clientes de segmentos foco — los que NO están en SEGMENTOS_SIN_ALIMENTOS
-   * (DIENN, 14-09-2026). Numerador y denominador se recortan juntos.
-   */
-  recompraFocoPct: number;
-  activacionPct: number;
-  /** Cartera vigente al cierre del bucket — denominador de activacionPct. */
-  universo: number;
-  /** Parte de ventaAcumuladaKg que viene de PDV fuera de la cartera. */
-  ventaAcumuladaFueraKg: number;
+export interface RecompraFocoResult {
+  pct: number;
+  /** Compraron en 2 o más días distintos. */
+  conRecompra: number;
+  /** Compraron al menos una vez. */
+  compradores: number;
 }
 
-function computeVentaRecompraActivacionPoints(
-  rows: { location_id: string; date_of_sale: string; quantity_kg: number; esCartera: boolean; incorporado: boolean }[],
-  fechasRows: { location_id: string; fecha: string }[],
-  universoSizeAt: (cierre: string) => number,
-  idsFoco: Set<string>,
-  granularity: TimeGranularity
-): VentaRecompraActivacionPoint[] {
-  if (rows.length === 0) return [];
-  const buckets = Array.from(new Set(rows.map((r) => bucketKeyFor(r.date_of_sale, granularity)))).sort();
-
-  const points: VentaRecompraActivacionPoint[] = [];
-  for (const bucket of buckets) {
-    const rowsUpToBucket = rows.filter((r) => bucketKeyFor(r.date_of_sale, granularity) <= bucket);
-
-    // El VOLUMEN suma todo, incluidos los PDV fuera de cartera: un kilo
-    // vendido es un kilo vendido, y así este total calza con la tarjeta y con
-    // el resto del dashboard. Se lleva aparte cuánto de eso viene de fuera de
-    // cartera para poder declararlo.
-    const ventaAcumuladaKg = rowsUpToBucket.reduce((s, r) => s + r.quantity_kg, 0);
-    const ventaAcumuladaFueraKg = rowsUpToBucket
-      .filter((r) => !r.esCartera)
-      .reduce((s, r) => s + r.quantity_kg, 0);
-
-    // La ACTIVACIÓN, en cambio, solo cuenta cartera: su denominador es la
-    // cartera vigente, así que sumar al numerador PDV que no están en ese
-    // denominador daría una tasa inflada.
-    // `quantity_kg > 0` a propósito: una devolución resta volumen pero no
-    // activa a nadie.
-    const activados = new Set(
-      rowsUpToBucket.filter((r) => r.esCartera && r.incorporado && r.quantity_kg > 0).map((r) => r.location_id)
-    ).size;
-
-    // Recompra = TASA DE CLIENTES RECURRENTES (punto 3 del documento de cambios,
-    // 18-08-2026): clientes con ≥2 fechas distintas de venta Radar ÷ clientes con
-    // al menos una. Es un conteo de clientes únicos, no de ventas — antes era
-    // "ventas repetidas ÷ total de ventas", que un cliente muy recurrente podía
-    // inflar solo. Las fechas salen de radar_ventas_fechas.
-    const fechasByLoc = new Map<string, Set<string>>();
-    for (const f of fechasRows) {
-      if (bucketKeyFor(f.fecha, granularity) > bucket) continue;
-      if (!fechasByLoc.has(f.location_id)) fechasByLoc.set(f.location_id, new Set());
-      fechasByLoc.get(f.location_id)!.add(f.fecha);
-    }
-    let clientesConVenta = 0;
-    let clientesRecurrentes = 0;
-    // Recompra foco: mismo conteo, solo clientes de segmentos foco. A
-    // diferencia de la activación "a escala", acá no alcanza con sacar a los
-    // inactivos —en la recompra todos compraron al menos una vez—, así que el
-    // recorte es por segmento en los dos lados de la división.
-    let clientesConVentaFoco = 0;
-    let clientesRecurrentesFoco = 0;
-    for (const [locId, set] of fechasByLoc) {
-      clientesConVenta += 1;
-      if (set.size >= 2) clientesRecurrentes += 1;
-      if (idsFoco.has(locId)) {
-        clientesConVentaFoco += 1;
-        if (set.size >= 2) clientesRecurrentesFoco += 1;
-      }
-    }
-
-    // Cartera vigente al CIERRE de este bucket. Se recalcula punto a punto:
-    // los buckets anteriores al 14-08 dividen entre los 358 originales y los
-    // posteriores entre la cartera ampliada, así que ampliar el piloto no
-    // reescribe hacia atrás la activación ya reportada.
-    const universoSize = universoSizeAt(bucketEndDate(bucket));
-
-    points.push({
-      bucket,
-      label: bucketLabelFor(bucket, granularity),
-      ventaAcumuladaKg: Math.round(ventaAcumuladaKg * 10) / 10,
-      ventaAcumuladaFueraKg: Math.round(ventaAcumuladaFueraKg * 10) / 10,
-      recompraPct:
-        clientesConVenta > 0 ? Math.round((clientesRecurrentes / clientesConVenta) * 1000) / 10 : 0,
-      recompraFocoPct:
-        clientesConVentaFoco > 0
-          ? Math.round((clientesRecurrentesFoco / clientesConVentaFoco) * 1000) / 10
-          : 0,
-      activacionPct: universoSize > 0 ? Math.round((activados / universoSize) * 1000) / 10 : 0,
-      universo: universoSize,
-    });
-  }
-
-  return points;
-}
-
-export async function getVentaRecompraActivacion(
-  sector?: Sector,
-  /**
-   * Sin la ampliación de franquiciados de Cumaná (tanda + los 38 previos),
-   * botón de los gráficos de ratios. Salen de las tasas y también de las
-   * barras: sus ventas quedan fuera del alcance del gráfico.
-   */
-  excluirAmpliacion = false
-): Promise<Record<TimeGranularity, VentaRecompraActivacionPoint[]>> {
-  const empty = { day: [], week: [], month: [] };
-  const universo = sinAmpliacionFranquiciados(await getUniverseLocations(), excluirAmpliacion);
-  const universoFiltrado = sector ? universo.filter((l) => sectorGroup(l.oficina_venta) === sector) : universo;
-  if (universoFiltrado.length === 0) return empty;
-  const incorporacionPorId = new Map(universoFiltrado.map((l) => [l.id, l.fecha_incorporacion ?? null]));
-
-  // Denominador dinámico: cuántos clientes de la cartera había incorporados a
-  // una fecha dada. Se recorre la lista completa en cada llamada porque son
-  // cientos de filas y unas decenas de buckets — no vale la pena indexar.
-  const universoSizeAt = (cierre: string) => vigentesAl(universoFiltrado, cierre).length;
-
+/** Días con venta de Panquecitas por cliente dentro del rango (radar_ventas_fechas). */
+const leerFechasRadar = cache(async (): Promise<readonly { location_id: string; fecha: string }[]> => {
   const supabase = createSupabaseServiceClient();
-  // Sin filtrar por cantidad > 0: las devoluciones (kg negativos) tienen que
-  // restar del volumen. El conteo de clientes activados sí ignora las
-  // negativas — devolver no es comprar (ver computeVentaRecompraActivacionPoints).
-  const data = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
-
-  // Se traen las filas de cartera Y las de los PDV fuera de cartera, marcadas
-  // con `esCartera`. El volumen las suma a las dos —para que el total calce
-  // con la tarjeta y con el resto del dashboard— y el conteo de clientes usa
-  // solo las de cartera.
-  //
-  // El VOLUMEN suma también lo vendido antes de la incorporación del cliente,
-  // igual que la tarjeta: tiene que dar el total del reporte (DIENN,
-  // 15-09-2026). La ACTIVACIÓN no: una venta anterior a la incorporación no
-  // activa a nadie, porque un cliente de la tanda del 24-08 con histórico
-  // previo aparecería "activado" en semanas en las que no estaba en el
-  // denominador y la tasa pasaría del 100%. Por eso cada fila lleva
-  // `incorporado`. Los de fuera de cartera no tienen fecha y no entran en
-  // ninguna tasa.
-  const { fuera } = await getScopeVolumen(sector);
-  const rows = ((data ?? []) as readonly { location_id: string; date_of_sale: string; quantity_kg: number }[])
-    .filter((r) => fuera.has(r.location_id) || incorporacionPorId.has(r.location_id))
-    .map((r) => ({
-      ...r,
-      esCartera: !fuera.has(r.location_id),
-      incorporado:
-        fuera.has(r.location_id) ||
-        estabaIncorporado(incorporacionPorId.get(r.location_id), r.date_of_sale.slice(0, 10)),
-    }));
-  if (rows.length === 0) return empty;
-
-  // Fechas de venta Radar (para la recompra por fechas distintas). Si la tabla
-  // no existe todavía (falta el migration 013) o la consulta falla, `data` es
-  // null → sin fechas → recompra 0 hasta re-cargar los reportes.
-  const fechasData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("radar_ventas_fechas")
-      .select("location_id, fecha")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
+  const filas = await fetchAllRows<{ location_id: string; fecha: string }>(() =>
+    supabase.from("radar_ventas_fechas").select("location_id, fecha").eq("product_id", PRODUCT_IDS.PANQUECITAS)
   );
-  const fechasRows = ((fechasData ?? []) as { location_id: string; fecha: string }[]).filter(
-    (r) =>
-      incorporacionPorId.has(r.location_id) &&
-      estabaIncorporado(incorporacionPorId.get(r.location_id), r.fecha.slice(0, 10))
-  );
+  return filas.map((f) => ({ ...f, fecha: f.fecha.slice(0, 10) })).filter((f) => enRango(f.fecha));
+});
 
-  // Clientes de segmentos foco: todo lo que no está en SEGMENTOS_SIN_ALIMENTOS.
-  // Los "Sin segmento" quedan dentro, mismo criterio que la activación ajustada.
-  const idsFoco = new Set(
-    universoFiltrado.filter((l) => !esSegmentoSinAlimentos(l.segmento_cliente)).map((l) => l.id)
-  );
-
-  return {
-    day: computeVentaRecompraActivacionPoints(rows, fechasRows, universoSizeAt, idsFoco, "day"),
-    week: computeVentaRecompraActivacionPoints(rows, fechasRows, universoSizeAt, idsFoco, "week"),
-    month: computeVentaRecompraActivacionPoints(rows, fechasRows, universoSizeAt, idsFoco, "month"),
-  };
-}
-
-
-// ── 4d. Rendimiento diario vs. promedio histórico 3 Meses (punto 1) ─
-// Compara la venta diaria de Panquecitas (Carga Radar) contra el promedio de
-// ventas diarias de Harina PAN de los últimos 3 meses, que viene de la carga
-// aparte "Radar últimos 3 Meses" (todas sus filas, radar_3m_ventas_dia,
-// migration 024).
-//
-// Dos referencias FIJAS (no varían día a día, por eso son líneas rectas):
-//   - promedio3M: total de Harina PAN del reporte ÷ días que cubre el reporte.
-//   - meta4Pct:   promedio3M × 0,04.
-// Y por cada día, el ratio = Panquecitas del día ÷ promedio3M × 100.
-//
-// El filtro de población cambia QUÉ clientes entran en el promedio de PAN:
-//   - "clientes": solo los que tienen Panquecitas (Radar > 0).
-//   - "universo": la cartera del piloto vigente a la fecha.
-
-// El comportamiento diario se grafica desde el 03-08-2026 en adelante
-// (decisión con DIENN, 18-08-2026). El reporte de 3 meses hacia atrás NO se
-// dibuja: solo aporta el promedio de referencia y su 4%.
-const RENDIMIENTO_DIARIO_DESDE = "2026-08-03";
-
-export type Pan3MPoblacion = "clientes" | "universo";
-
-export interface Rendimiento3MPunto {
-  dia: string; // "YYYY-MM-DD"
-  label: string;
-  panquecitasKg: number;
-  /** Panquecitas del día ÷ promedio3M × 100. */
-  ratioPct: number;
-}
-
-export interface Rendimiento3MResult {
-  /** Promedio de ventas diarias de Harina PAN de los 3 meses (kg/día). */
-  promedio3M: number;
-  /** 4% de ese promedio (kg/día) — la línea punteada de referencia. */
-  meta4Pct: number;
-  /** Días hábiles que cubre el reporte de 3 meses (denominador del promedio). */
-  diasPeriodo: number;
-  /** Rango que cubre ese promedio, para poder auditarlo. */
-  desde: string;
-  hasta: string;
-  /** Total de Harina PAN del reporte, para poder auditar el promedio. */
-  totalPanKg: number;
-  /** PDV que aportaron ese total (los que tienen PAN en el reporte). */
-  clientesPan: number;
-  /** PDV de la población elegida en este corte, para comparar contra el anterior. */
-  clientesPoblacion: number;
-  /** Kg de Panquecitas de la serie diaria que vienen de PDV fuera de la cartera. */
-  panquecitasFueraKg: number;
-  puntos: Rendimiento3MPunto[];
-}
-
-/** "2026-07" → "2026-07-31". Día 0 del mes siguiente = último día de este. */
-function ultimoDiaDelMes(mes: string): string {
-  const [y, m] = mes.split("-").map(Number);
-  const dia = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return `${mes}-${String(dia).padStart(2, "0")}`;
-}
-
-const RENDIMIENTO_3M_VACIO: Rendimiento3MResult = {
-  promedio3M: 0,
-  meta4Pct: 0,
-  diasPeriodo: 0,
-  desde: "",
-  hasta: "",
-  totalPanKg: 0,
-  clientesPan: 0,
-  clientesPoblacion: 0,
-  panquecitasFueraKg: 0,
-  puntos: [],
-};
-
-export async function getRendimiento3M(
-  poblacion: Pan3MPoblacion,
-  sector?: Sector,
-  /** Sin la tanda "Indirecto Cumaná 2" (botón de los gráficos de ratios). */
-  excluirAmpliacion = false
-): Promise<Rendimiento3MResult> {
-  const universoTotal = sinAmpliacionFranquiciados(await getUniverseLocations(), excluirAmpliacion);
-  const delSector = sector ? universoTotal.filter((l) => sectorGroup(l.oficina_venta) === sector) : universoTotal;
-  // Cartera vigente hoy: una tanda con fecha futura no entra al promedio.
-  const universo = vigentesAl(delSector, todayISO());
-  if (universo.length === 0) return RENDIMIENTO_3M_VACIO;
-  const idsUniverso = new Set(universo.map((l) => l.id));
-
-  const supabase = createSupabaseServiceClient();
-
-  // Harina PAN del reporte de 3 meses. Si la tabla todavía no existe (falta el
-  // migration 017) o no se ha cargado nada, el gráfico queda vacío en vez de
-  // romper la página.
-  //
-  // Vía fetchAllRows y NO con un paginado a mano. Antes se paginaba ordenando
-  // por `date_of_sale`, que NO es único —hay un puñado de fechas repartidas
-  // entre miles de filas—, y con una clave de orden no única PostgREST no
-  // garantiza el mismo orden entre una página y la siguiente: las filas
-  // empatadas se reordenan y el paginado se salta o duplica filas. O sea que
-  // el promedio de PAN podía cambiar entre recargas sin que nadie tocara nada.
-  // fetchAllRows ordena por `id`, que sí es único y estable. Ver la nota de
-  // src/lib/supabase/fetch-all.ts.
-  //
-  // Se lee `sap_code` en vez de `location_id`: ver la resolución más abajo.
-  //
-  // De radar_3m_ventas_dia (TODAS las filas del archivo, una por día) y no de
-  // radar_3m_records (último corte de cada mes). En el reporte cada fila es el
-  // despacho de ese día, no un acumulado: quedarse con el último corte del mes
-  // perdía la mayor parte de los kilos e inflaba el ratio (DIENN, 05-10-2026:
-  // "que lea todas las filas"). Misma lectura que la tabla de combinaciones de
-  // mavesa-queries desde el 17-09-2026.
-  const pan3m = await fetchAllRows<{ sap_code: string; quantity_kg: number; date_of_sale: string }>(() =>
-    supabase
-      .from("radar_3m_ventas_dia")
-      .select("sap_code, quantity_kg, date_of_sale")
-      .eq("product_id", PRODUCT_IDS.HARINA_PAN)
-      .gte("date_of_sale", PERIODO_3M_DESDE)
-      .lte("date_of_sale", PERIODO_3M_HASTA)
-  );
-  if (pan3m.length === 0) return RENDIMIENTO_3M_VACIO;
-
-  // Panquecitas por día (Carga Radar viva). Mismo cambio y por el mismo motivo
-  // que arriba: sap_sell_in_records tiene muchísimas filas por fecha.
-  // Sin filtrar por cantidad > 0: una devolución resta del volumen del día.
-  const panqTotals = await getSellInTotalsByLocation(PRODUCT_IDS.PANQUECITAS);
-  const panqData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
-
-  // El VOLUMEN diario de Panquecitas suma también los PDV fuera de cartera,
-  // para que esta serie calce con la tarjeta y con el resto del dashboard. El
-  // promedio de PAN de abajo, en cambio, es una POBLACIÓN y sigue acotado a la
-  // cartera. Ver getScopeVolumen().
-  const { fuera: idsFueraVolumen } = await getScopeVolumen(sector);
-  const panq = panqData.filter((r) => idsUniverso.has(r.location_id) || idsFueraVolumen.has(r.location_id));
-  const panqFueraKg = panqData
-    .filter((r) => idsFueraVolumen.has(r.location_id))
-    .reduce((s, r) => s + Number(r.quantity_kg), 0);
-
-  // Población del promedio de PAN — ambas acotadas a la CARTERA (decisión de
-  // DIENN, 18-08-2026: "PAN Universo son los clientes de la cartera"):
-  //   - "universo": todos los PDV de la cartera del corte activo, hayan
-  //     comprado Panquecitas o no.
-  //   - "clientes": solo los que además compran Panquecitas.
-  // El reporte trae bastantes más clientes que la cartera; las filas de los que
-  // no lo son se guardan igual pero quedan fuera de este recorte.
-  const idsClientesPanq = new Set(
-    universo.filter((l) => (panqTotals.get(l.id) ?? 0) > 0).map((l) => l.id)
-  );
-  const idsPan = poblacion === "universo" ? idsUniverso : idsClientesPanq;
-
-  // El cliente se resuelve por SAP_CODE contra la cartera de HOY, no por el
-  // `location_id` que quedó guardado en la fila.
-  //
-  // Ese location_id se resuelve una sola vez, en el momento de la carga: un
-  // cliente que todavía no existía en `locations` se guardó con null y ahí se
-  // quedó para siempre. Cuando la cartera se amplió (14-08 y 24-08-2026), esos
-  // clientes seguían invisibles para el promedio aunque ya fueran cartera — el
-  // síntoma era que el promedio de PAN no se movía al crecer la cartera.
-  // Resolviendo acá, el promedio se recalcula solo cada vez que entra una
-  // tanda nueva, sin tener que volver a cargar el reporte.
-  //
-  // Contra `universoTotal` (la cartera completa) y no contra `universo`: el
-  // recorte por sector y por población lo hace `idsPan` justo abajo.
-  // Con trim en los dos lados, igual que en la carga.
-  const locIdBySapCode = new Map(universoTotal.map((l) => [l.sap_code.trim(), l.id]));
-  const panFiltrado = pan3m
-    .map((r) => ({ ...r, locId: locIdBySapCode.get(r.sap_code.trim()) }))
-    .filter((r): r is typeof r & { locId: string } => r.locId !== undefined && idsPan.has(r.locId));
-  // Con población "clientes" puede quedar vacío (ningún cliente con Panquecitas
-  // tiene PAN en el reporte de 3 meses): sin filas no hay promedio que calcular
-  // y fechasPan[0] sería undefined.
-  if (panFiltrado.length === 0) return RENDIMIENTO_3M_VACIO;
-  const totalPanKg = panFiltrado.reduce((s, r) => s + Number(r.quantity_kg), 0);
-
-  // Promedio = venta acumulada de los 3 meses ÷ DIAS_HABILES_3M (decisión del
-  // usuario, 26-08-2026: "el promedio de todos debe ser su venta acumulada de
-  // los tres meses [...] dividido entre días hábiles (63)").
-  //
-  // Divisor FIJO y compartido con Margarina/Mayonesa (ver DIAS_HABILES_3M en
-  // business-days.ts). Antes se contaban los días hábiles del rango que traía
-  // cada archivo: como PAN, Margarina y Mayonesa no cubren exactamente los
-  // mismos meses, cada promedio se dividía entre un número distinto y no eran
-  // comparables entre sí — que es justo para lo que sirven.
-  //
-  // inicioPeriodo/finPeriodo se siguen calculando: son el rango que se muestra
-  // al pie del gráfico para poder auditar de dónde salió el acumulado.
-  const fechasPan = panFiltrado.map((r) => r.date_of_sale.slice(0, 10)).sort();
-  const inicioPeriodo = `${fechasPan[0].slice(0, 7)}-01`;
-  const finPeriodo = ultimoDiaDelMes(fechasPan[fechasPan.length - 1].slice(0, 7));
-  const diasPeriodo = DIAS_HABILES_3M;
-
-  const promedio3M = totalPanKg / diasPeriodo;
-  if (promedio3M <= 0) return RENDIMIENTO_3M_VACIO;
-
-  // Panquecitas agregadas por día, solo del 03-08-2026 en adelante: el gráfico
-  // muestra el comportamiento del piloto, no el histórico de referencia.
-  // date_of_sale es ISO (YYYY-MM-DD…), así que comparar strings es correcto.
-  // Las ventas de sábado o domingo se suman al lunes siguiente: la serie es
-  // solo de días hábiles (ver siguienteDiaHabil). El corte del arranque se
-  // mira sobre la fecha REAL, para no arrastrar un domingo previo al piloto.
-  const kgPorDia = new Map<string, number>();
-  for (const r of panq) {
-    const fecha = r.date_of_sale.slice(0, 10);
-    if (fecha < RENDIMIENTO_DIARIO_DESDE) continue;
-    const dia = siguienteDiaHabil(fecha);
-    kgPorDia.set(dia, (kgPorDia.get(dia) ?? 0) + Number(r.quantity_kg));
-  }
-
-  // Cierre del rango de la serie: el último día reportado en TODO el piloto,
-  // leído de `panqData` (sin recortar por sector ni por población) y no de
-  // `panq`. Las dos ciudades y las dos poblaciones tienen que compartir el
-  // mismo rango; si cada una terminara en su propio último día, la que no
-  // vendió ese día se quedaría sin él y no contaría en su promedio. También
-  // pasa por siguienteDiaHabil: un sábado que cierra el reporte llega al lunes.
-  let ultimoDiaReportado = "";
-  for (const r of panqData) {
-    const fecha = r.date_of_sale.slice(0, 10);
-    if (fecha < RENDIMIENTO_DIARIO_DESDE) continue;
-    const dia = siguienteDiaHabil(fecha);
-    if (dia > ultimoDiaReportado) ultimoDiaReportado = dia;
-  }
-
-  // La serie cubre TODOS los días hábiles desde el arranque del piloto, no
-  // solo los que tuvieron venta: un día hábil sin venta vale 0 y cuenta en el
-  // divisor del ratio acumulado (DIENN, 11-09-2026).
-  const puntos: Rendimiento3MPunto[] = diasHabilesEntre(
-    RENDIMIENTO_DIARIO_DESDE,
-    ultimoDiaReportado
-  ).map((dia) => {
-    const kg = kgPorDia.get(dia) ?? 0;
-    return {
-      dia,
-      label: bucketLabelFor(dia, "day"),
-      panquecitasKg: Math.round(kg * 10) / 10,
-      ratioPct: Math.round((kg / promedio3M) * 100 * 10) / 10,
-    };
-  });
-
-  return {
-    promedio3M: Math.round(promedio3M * 10) / 10,
-    meta4Pct: Math.round(promedio3M * 0.04 * 10) / 10,
-    diasPeriodo,
-    desde: inicioPeriodo,
-    hasta: finPeriodo,
-    totalPanKg: Math.round(totalPanKg * 10) / 10,
-    clientesPan: new Set(panFiltrado.map((r) => r.locId)).size,
-    clientesPoblacion: idsPan.size,
-    panquecitasFueraKg: Math.round(panqFueraKg * 10) / 10,
-    puntos,
-  };
-}
-
-// ── 4e. Rendimiento diario vs. promedio 3M — recompra de Panquecitas ──
-// Único gráfico de ratio vs. promedio 3M de Harina PAN del dashboard (DIENN,
-// 15-09-2026: el de 4d se quitó; getRendimiento3M solo queda para
-// mavesa-queries).
-//   - Clientes: cartera vigente hoy, con dos cortes: segmento "foco" (fuera
-//     los de SEGMENTOS_SIN_ALIMENTOS; los "Sin segmento" quedan dentro) o
-//     "todos", y cartera "completa" o "piloto" (cohorte "Piloto original").
-//   - Panquecitas (SeriePanq): "totales" = toda la venta de esos clientes;
-//     "recompra" = solo la venta de RECOMPRA: de cada cliente se
-//     excluye su PRIMERA compra (su primera fecha con kg > 0 en todo su
-//     histórico) y se cuenta desde la segunda. Desde RENDIMIENTO_DIARIO_DESDE y
-//     con el fin de semana sumado al lunes.
-//   - Promedio de PAN: mismo criterio que 4d —la suma de TODAS las filas del
-//     reporte de 3 meses (radar_3m_ventas_dia)— ÷ DIAS_HABILES_3M. Hasta el
-//     05-10-2026 se usaba el último corte de cada mes (radar_3m_records), que
-//     se quedaba con una parte de los kilos. Tres bases (BasePan):
-//       · "cartera": el PAN de todos los clientes del corte, como siempre.
-//       · "recompraPan": solo los clientes con Harina PAN en ≥2 fechas
-//         distintas del reporte de 3 meses (fechas de radar_3m_ventas_dia).
-//       · "recompraPanquecitas": solo los clientes con Panquecitas en ≥2
-//         fechas; entre ellos aportan los que venden Harina PAN.
-
-/**
- * Qué cartera entra en el gráfico: la vigente completa, o solo la tanda
- * "Piloto original" (los 358 del arranque), mismo recorte por `cohorte` que la
- * tabla de combinaciones del piloto inicial.
- */
-export type AlcanceCartera = "completa" | "piloto";
-
-/** Corte por segmento: "foco" = solo segmentos foco; "todos" = cualquier segmento. */
-export type SegmentoRecompra = "foco" | "todos";
-
-/** De qué clientes sale el promedio de PAN. Ver el encabezado de la sección. */
-export type BasePan = "cartera" | "recompraPan" | "recompraPanquecitas";
-
-/** Serie de Panquecitas: "totales" = toda la venta; "recompra" = sin la primera compra de cada cliente. */
-export type SeriePanq = "totales" | "recompra";
-
-export async function getRendimiento3MFocoRecompra(
-  sector?: Sector,
-  /** Sin la tanda "Indirecto Cumaná 2" (botón de los gráficos de ratios). */
-  excluirAmpliacion = false
-): Promise<Record<AlcanceCartera, Record<SegmentoRecompra, Record<BasePan, Record<SeriePanq, Rendimiento3MResult>>>>> {
-  const vacioSerie = { totales: RENDIMIENTO_3M_VACIO, recompra: RENDIMIENTO_3M_VACIO };
-  const vacioBase = { cartera: vacioSerie, recompraPan: vacioSerie, recompraPanquecitas: vacioSerie };
-  const vacioSegmento = { foco: vacioBase, todos: vacioBase };
-  const vacio = { completa: vacioSegmento, piloto: vacioSegmento };
-  const universoTotal = sinAmpliacionFranquiciados(await getUniverseLocations(), excluirAmpliacion);
-  const delSector = sector ? universoTotal.filter((l) => sectorGroup(l.oficina_venta) === sector) : universoTotal;
-  const vigentes = vigentesAl(delSector, todayISO());
-  if (vigentes.length === 0) return vacio;
-
-  // PDV fuera de cartera del corte: sus kg de Panquecitas SÍ suman en la serie
-  // del gráfico con cartera completa (DIENN, 16-09-2026: "todos los kg de
-  // panquecitas se deben ver reflejados"), igual que en getRendimiento3M. No
-  // entran al promedio de PAN ni a la cartera piloto: no son población.
-  const volumenTotal = await getVolumenLocations();
-  const fueraDeCartera = vigentesAl(
-    sector ? volumenTotal.filter((l) => sectorGroup(l.oficina_venta) === sector) : volumenTotal,
-    todayISO()
-  ).filter((l) => esFueraDeCartera(l.cohorte));
-
-  const supabase = createSupabaseServiceClient();
-
-  // Harina PAN de 3 meses: la MISMA lectura que getRendimiento3M, TODAS las
-  // filas del reporte (radar_3m_ventas_dia). De acá salen los kg del promedio
-  // y también las fechas para saber quién recompró PAN.
-  const panDias = await fetchAllRows<{ sap_code: string; quantity_kg: number; date_of_sale: string }>(() =>
-    supabase
-      .from("radar_3m_ventas_dia")
-      .select("sap_code, quantity_kg, date_of_sale")
-      .eq("product_id", PRODUCT_IDS.HARINA_PAN)
-      .gte("date_of_sale", PERIODO_3M_DESDE)
-      .lte("date_of_sale", PERIODO_3M_HASTA)
-  );
-  if (panDias.length === 0) return vacio;
-
-  const panqData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
-
-  // Fechas distintas con compra de Panquecitas (kg > 0) por cliente, sobre todo
-  // su histórico: la más temprana es la primera compra (se excluye de la serie)
-  // y ≥2 = con recompra. Una devolución no es una compra.
-  const fechasCompraPanq = new Map<string, Set<string>>();
-  for (const r of panqData) {
-    if (Number(r.quantity_kg) <= 0) continue;
-    const fechas = fechasCompraPanq.get(r.location_id) ?? new Set<string>();
-    fechas.add(r.date_of_sale.slice(0, 10));
-    fechasCompraPanq.set(r.location_id, fechas);
-  }
-  const primeraCompraPanq = new Map<string, string>();
-  for (const [id, fechas] of fechasCompraPanq) primeraCompraPanq.set(id, [...fechas].sort()[0]);
-
-  // PAN resuelto por SAP_CODE contra la cartera de hoy, igual que en 4d.
-  const locIdBySapCode = new Map(universoTotal.map((l) => [l.sap_code.trim(), l.id]));
-
-  const fechasCompraPan = new Map<string, Set<string>>();
-  for (const r of panDias) {
-    if (Number(r.quantity_kg) <= 0) continue;
-    const locId = locIdBySapCode.get(r.sap_code.trim());
-    if (!locId) continue;
-    const fechas = fechasCompraPan.get(locId) ?? new Set<string>();
-    fechas.add(r.date_of_sale.slice(0, 10));
-    fechasCompraPan.set(locId, fechas);
-  }
-
-  type Cliente = (typeof vigentes)[number];
-  const esFoco = (l: Cliente) => !esSegmentoSinAlimentos(l.segmento_cliente);
-  const esPiloto = (l: Cliente) => (l.cohorte ?? "").trim() === COHORTE_PILOTO_ORIGINAL.nombre;
-  const recompraPanquecitas = (l: Cliente) => (fechasCompraPanq.get(l.id)?.size ?? 0) >= 2;
-  const recompraPan = (l: Cliente) => (fechasCompraPan.get(l.id)?.size ?? 0) >= 2;
-
-  const panPorCliente = panDias
-    .map((r) => ({
-      locId: locIdBySapCode.get(r.sap_code.trim()),
-      fecha: r.date_of_sale.slice(0, 10),
-      kg: Number(r.quantity_kg),
-    }))
-    .filter((r): r is { locId: string; fecha: string; kg: number } => r.locId !== undefined);
-
-  // Mismo cierre de rango que 4d, leído de TODO el piloto, para que las dos
-  // ciudades compartan los mismos días.
-  let ultimoDiaReportado = "";
-  for (const r of panqData) {
-    const fecha = r.date_of_sale.slice(0, 10);
-    if (fecha < RENDIMIENTO_DIARIO_DESDE) continue;
-    const dia = siguienteDiaHabil(fecha);
-    if (dia > ultimoDiaReportado) ultimoDiaReportado = dia;
-  }
-
-  // `clientes` define la serie de Panquecitas; `clientesPan`, de quién sale el
-  // promedio de PAN; `fuera`, los PDV fuera de cartera cuyos kg se suman a la
-  // serie (solo volumen, no población).
-  const armar = (
-    clientes: Cliente[],
-    clientesPan: Cliente[],
-    soloRecompra: boolean,
-    fuera: Cliente[]
-  ): Rendimiento3MResult => {
-    if (clientes.length === 0 || clientesPan.length === 0) return RENDIMIENTO_3M_VACIO;
-    const idsFuera = new Set(fuera.map((l) => l.id));
-    const ids = new Set([...clientes.map((l) => l.id), ...idsFuera]);
-    const idsPan = new Set(clientesPan.map((l) => l.id));
-    let fueraKg = 0;
-
-    const filasPan = panPorCliente.filter((r) => idsPan.has(r.locId));
-    if (filasPan.length === 0) return RENDIMIENTO_3M_VACIO;
-    const totalPanKg = filasPan.reduce((s, r) => s + r.kg, 0);
-    const promedio3M = totalPanKg / DIAS_HABILES_3M;
-    if (promedio3M <= 0) return RENDIMIENTO_3M_VACIO;
-
-    // Panquecitas: toda la venta, o solo la de recompra (sin la primera compra de cada cliente).
-    const kgPorDia = new Map<string, number>();
-    for (const r of panqData) {
-      if (!ids.has(r.location_id)) continue;
-      const fecha = r.date_of_sale.slice(0, 10);
-      if (fecha < RENDIMIENTO_DIARIO_DESDE) continue;
-      if (soloRecompra && fecha === primeraCompraPanq.get(r.location_id)) continue;
-      const dia = siguienteDiaHabil(fecha);
-      kgPorDia.set(dia, (kgPorDia.get(dia) ?? 0) + Number(r.quantity_kg));
-      if (idsFuera.has(r.location_id)) fueraKg += Number(r.quantity_kg);
-    }
-
-    const fechasPan = filasPan.map((r) => r.fecha).sort();
-    const puntos: Rendimiento3MPunto[] = diasHabilesEntre(RENDIMIENTO_DIARIO_DESDE, ultimoDiaReportado).map((dia) => {
-      const kg = kgPorDia.get(dia) ?? 0;
-      return {
-        dia,
-        label: bucketLabelFor(dia, "day"),
-        panquecitasKg: Math.round(kg * 10) / 10,
-        ratioPct: Math.round((kg / promedio3M) * 100 * 10) / 10,
-      };
-    });
-
-    return {
-      promedio3M: Math.round(promedio3M * 10) / 10,
-      meta4Pct: Math.round(promedio3M * 0.04 * 10) / 10,
-      diasPeriodo: DIAS_HABILES_3M,
-      desde: `${fechasPan[0].slice(0, 7)}-01`,
-      hasta: ultimoDiaDelMes(fechasPan[fechasPan.length - 1].slice(0, 7)),
-      totalPanKg: Math.round(totalPanKg * 10) / 10,
-      // De los clientes de la base de PAN, cuántos tienen PAN en el reporte.
-      clientesPan: new Set(filasPan.map((r) => r.locId)).size,
-      clientesPoblacion: idsPan.size,
-      panquecitasFueraKg: Math.round(fueraKg * 10) / 10,
-      puntos,
-    };
-  };
-
-  // Los cortes: cartera × segmento × base del promedio de PAN × serie de Panquecitas.
-  const porSerie = (
-    clientes: Cliente[],
-    clientesPan: Cliente[],
-    fuera: Cliente[]
-  ): Record<SeriePanq, Rendimiento3MResult> => ({
-    totales: armar(clientes, clientesPan, false, fuera),
-    recompra: armar(clientes, clientesPan, true, fuera),
-  });
-  const porBase = (clientes: Cliente[], fuera: Cliente[]): Record<BasePan, Record<SeriePanq, Rendimiento3MResult>> => ({
-    cartera: porSerie(clientes, clientes, fuera),
-    recompraPan: porSerie(clientes, clientes.filter(recompraPan), fuera),
-    recompraPanquecitas: porSerie(clientes, clientes.filter(recompraPanquecitas), fuera),
-  });
-  // El corte "foco" también se aplica a los fuera de cartera según su segmento
-  // (sin segmento cuentan como foco, igual que en la cartera).
-  const porSegmento = (
-    clientes: Cliente[],
-    fuera: Cliente[]
-  ): Record<SegmentoRecompra, Record<BasePan, Record<SeriePanq, Rendimiento3MResult>>> => ({
-    foco: porBase(clientes.filter(esFoco), fuera.filter(esFoco)),
-    todos: porBase(clientes, fuera),
-  });
-
-  return {
-    completa: porSegmento(vigentes, fueraDeCartera),
-    // La cartera piloto son los 358 del arranque: los fuera de cartera no son parte.
-    piloto: porSegmento(vigentes.filter(esPiloto), []),
-  };
-}
-
-// ── 4f. Rendimiento diario vs. baseline de Harina PAN a elegir ─────
-// Mismo gráfico que 4d/4e —venta diaria de Panquecitas contra un promedio
-// diario de Harina PAN y su 4%—, pero con el período de referencia de PAN a
-// elegir (DIENN, 05-10-2026). Botones independientes:
-//   - Fuente (FuenteVolumen): "radar" o "facturado" (reporte Pedidos y
-//     Facturado, Panquecitas y Harina PAN). En Radar, Panquecitas sale de la
-//     Carga Radar y la Harina PAN de TODOS los meses, de los reportes que se
-//     suben en "Radar 3 Meses" (radar_3m_ventas_dia): mayo–julio y
-//     agosto–septiembre (DIENN, 05-10-2026). Ya no de la Carga Radar.
-//   - Baseline (BaselinePan):
-//       · "mayJul": mayo–julio ÷ DIAS_HABILES_3M (63), el mismo promedio que
-//         4d y 4e.
-//       · "agoSep": agosto–septiembre ÷ DIAS_HABILES_AGOSEP (42, como el Excel
-//         de validación de DIENN).
-//       · "julSep": julio + agosto–septiembre, ÷ los días hábiles de julio más
-//         esos 42.
-//       · "ago": solo agosto, sin nada de septiembre, ÷ los días hábiles de
-//         lunes a viernes de agosto (21).
-//   - Cartera (CarteraBaseline): "completa", o "ajustada" sin la tanda
-//     "Indirecto Cumaná 2": sus ~975 PDV y, en facturado, también lo
-//     facturado a sus 7 franquiciadas.
-//   - Segmento: "foco" recorta TANTO la serie de Panquecitas como el promedio
-//     de PAN. Solo en Radar: lo facturado a una franquiciada no se puede
-//     separar por segmento del PDV (DIENN, 05-10-2026).
-// El promedio de PAN es la suma de la población en el rango ÷ los días hábiles
-// del rango, sin prorratear a los clientes que entraron a mitad del rango
-// (decisión del usuario, 05-10-2026). Panquecitas son siempre las totales,
-// desde RENDIMIENTO_DIARIO_DESDE y con el fin de semana sumado al lunes. En
-// Radar los PDV fuera de cartera suman su volumen, igual que en 4e.
-//
-// Las TARJETAS (TarjetaTramo) van debajo del gráfico y son fijas en cartera
-// ajustada. En Radar, solo segmentos foco (DIENN, 07-12-2026: los ratios de
-// Panquecitas vs HPM descartan los segmentos no foco, p. ej. mascotas); en
-// Facturado, todos los segmentos, porque lo facturado a una franquiciada no se
-// puede separar por segmento. Cambian con la fuente y con el sector
-// (cada bundle de ciudad trae las suyas; Global = las dos ciudades). Una
-// fila por baseline y una tarjeta por tramo (agosto, 1–15 sep, 16–30 sep):
-//   - Fila "agoSep": Panquecitas del tramo ÷ Harina PAN del MISMO tramo.
-//   - Filas "julSep" y "mayJul": Panquecitas del tramo ÷ (promedio diario de
-//     PAN del baseline × días hábiles del tramo) — el ratio acumulado del
-//     gráfico, leído en ese tramo.
-// El acumulado de cada tarjeta es lo mismo desde el 03-08 hasta el cierre del
-// tramo, para ver la evolución de una tarjeta a la siguiente.
-
-export type BaselinePan = "mayJul" | "agoSep" | "julSep" | "ago";
-
-export type CarteraBaseline = "completa" | "ajustada";
-
-export type FuenteVolumen = "radar" | "facturado";
-
-export interface TarjetaTramo {
-  /** Nombre del tramo ("Agosto", "1–15 Sep", "16–30 Sep"). */
-  label: string;
-  desde: string;
-  hasta: string;
-  /** Toneladas de Panquecitas del tramo. */
-  panquecitasTon: number;
-  /** null si no hay Harina PAN con que comparar (p. ej. falta el reporte). */
-  ratioPct: number | null;
-  /** Mismo ratio, desde el 03-08 hasta el cierre del tramo. */
-  ratioAcumPct: number | null;
-}
-
-export interface RendimientoBaselineResult {
-  radar: Record<CarteraBaseline, Record<BaselinePan, Record<SegmentoRecompra, Rendimiento3MResult>>>;
-  facturado: Record<CarteraBaseline, Record<BaselinePan, Rendimiento3MResult>>;
-  tarjetas: Record<FuenteVolumen, Record<BaselinePan, TarjetaTramo[]>>;
-}
-
-/**
- * Agosto–septiembre completos. El 1 y 2 de agosto son fin de semana, así que
- * el divisor es el mismo que desde el arranque del piloto (03-08): 43.
- */
-const BASELINE_AGOSEP_DESDE = "2026-08-01";
-const BASELINE_AGOSEP_HASTA = "2026-09-30";
-/** Mayo–julio: el período de los 63 días (PERIODO_3M en business-days). */
-const BASELINE_MAYJUL_DESDE = PERIODO_3M_DESDE;
-const BASELINE_MAYJUL_HASTA = PERIODO_3M_HASTA;
-/** Julio, el mes que se suma en "julSep". */
-const BASELINE_JULIO = "2026-07";
-/** Agosto, el único mes del baseline "ago". */
-const BASELINE_AGOSTO = "2026-08";
-
-// Las tarjetas arrancan con el piloto: antes del 03-08 no hay Panquecitas.
-const TRAMOS_TARJETAS: { label: string; desde: string; hasta: string }[] = [
-  { label: "Agosto", desde: RENDIMIENTO_DIARIO_DESDE, hasta: "2026-08-31" },
-  { label: "1–15 Sep", desde: "2026-09-01", hasta: "2026-09-15" },
-  { label: "16–30 Sep", desde: "2026-09-16", hasta: BASELINE_AGOSEP_HASTA },
-];
-
-/** Una fila de kg ya resuelta a su cliente. `fecha` es la fecha real (sin mover al lunes). */
-type FilaKg = { locId: string; fecha: string; kg: number };
-
-/** Los datos de una fuente, listos para armar el gráfico y las tarjetas. */
-interface DatosFuente {
-  panq: FilaKg[];
-  /** Harina PAN de cada baseline. */
-  pan: Record<BaselinePan, FilaKg[]>;
-  /** Harina PAN de ago–sep, para la fila de tarjetas que compara contra el mismo tramo. */
-  panAgoSep: FilaKg[];
-  /** Último día hábil con venta de Panquecitas: cierre de la serie diaria. */
-  ultimoDia: string;
-}
-
-/**
- * Días hábiles de agosto–septiembre: 42, como el Excel de validación de DIENN
- * (05-10-2026), y no los 43 que da contar de lunes a viernes. Es una
- * CONSTANTE, igual que DIAS_HABILES_3M (63). Divide el promedio de PAN de
- * ago–sep y es la cantidad de días del piloto contra la que se miden las
- * Panquecitas en las tarjetas: (Panquecitas ÷ 42) ÷ (PAN ÷ 63).
- */
-const DIAS_HABILES_AGOSEP = 42;
-
-const DIAS_BASELINE: Record<BaselinePan, number> = {
-  mayJul: DIAS_HABILES_3M,
-  agoSep: DIAS_HABILES_AGOSEP,
-  julSep: contarDiasHabiles(`${BASELINE_JULIO}-01`, ultimoDiaDelMes(BASELINE_JULIO)) + DIAS_HABILES_AGOSEP,
-  ago: contarDiasHabiles(`${BASELINE_AGOSTO}-01`, ultimoDiaDelMes(BASELINE_AGOSTO)),
-};
-
-/**
- * Días hábiles de un rango del piloto (dentro de 03-08 → 30-09), a la escala de
- * DIAS_HABILES_AGOSEP: los días de lunes a viernes del rango × 42/43. Así los
- * tres tramos de las tarjetas suman exactamente 42, como en el Excel, sin
- * tener que elegir qué día hábil queda fuera.
- */
-function diasHabilesPiloto(desde: string, hasta: string): number {
-  return (
-    (contarDiasHabiles(desde, hasta) * DIAS_HABILES_AGOSEP) /
-    contarDiasHabiles(RENDIMIENTO_DIARIO_DESDE, BASELINE_AGOSEP_HASTA)
-  );
-}
-
-/** Día hábil al que se imputa la fila, o null si es anterior al arranque del piloto. */
-function diaPiloto(fecha: string): string | null {
-  return fecha < RENDIMIENTO_DIARIO_DESDE ? null : siguienteDiaHabil(fecha);
-}
-
-function sumaKg(filas: FilaKg[], ids: Set<string>, desde: string, hasta: string): number {
-  let kg = 0;
-  for (const r of filas) {
-    if (!ids.has(r.locId)) continue;
-    const dia = diaPiloto(r.fecha);
-    if (dia && dia >= desde && dia <= hasta) kg += r.kg;
-  }
-  return kg;
-}
-
-/**
- * Serie diaria + promedio de PAN de un grupo. `idsPan` es la población del
- * promedio; `idsPanq` la de la serie de Panquecitas (puede sumar PDV fuera de
- * cartera, que se reportan aparte en `idsFuera`).
- */
-function armarBaseline(
-  datos: DatosFuente,
-  baseline: BaselinePan,
-  idsPan: Set<string>,
-  idsPanq: Set<string>,
-  idsFuera: Set<string>
-): Rendimiento3MResult {
-  if (idsPan.size === 0) return RENDIMIENTO_3M_VACIO;
-  const dias = DIAS_BASELINE[baseline];
-  const filasPan = datos.pan[baseline].filter((r) => idsPan.has(r.locId));
-  if (filasPan.length === 0) return RENDIMIENTO_3M_VACIO;
-  const totalPanKg = filasPan.reduce((s, r) => s + r.kg, 0);
-  const promedio = totalPanKg / dias;
-  if (promedio <= 0) return RENDIMIENTO_3M_VACIO;
-
-  const kgPorDia = new Map<string, number>();
-  let fueraKg = 0;
-  for (const r of datos.panq) {
-    if (!idsPanq.has(r.locId)) continue;
-    const dia = diaPiloto(r.fecha);
-    if (!dia) continue;
-    kgPorDia.set(dia, (kgPorDia.get(dia) ?? 0) + r.kg);
-    if (idsFuera.has(r.locId)) fueraKg += r.kg;
-  }
-
-  const fechasPan = filasPan.map((r) => r.fecha).sort();
-  const puntos: Rendimiento3MPunto[] = diasHabilesEntre(RENDIMIENTO_DIARIO_DESDE, datos.ultimoDia).map((dia) => {
-    const kg = kgPorDia.get(dia) ?? 0;
-    return {
-      dia,
-      label: bucketLabelFor(dia, "day"),
-      panquecitasKg: Math.round(kg * 10) / 10,
-      ratioPct: Math.round((kg / promedio) * 100 * 10) / 10,
-    };
-  });
-
-  return {
-    promedio3M: Math.round(promedio * 10) / 10,
-    meta4Pct: Math.round(promedio * 0.04 * 10) / 10,
-    diasPeriodo: dias,
-    // El rango que de verdad trajeron los datos, para poder auditarlo.
-    desde: fechasPan[0],
-    hasta: fechasPan[fechasPan.length - 1],
-    totalPanKg: Math.round(totalPanKg * 10) / 10,
-    clientesPan: new Set(filasPan.map((r) => r.locId)).size,
-    clientesPoblacion: idsPan.size,
-    panquecitasFueraKg: Math.round(fueraKg * 10) / 10,
-    puntos,
-  };
-}
-
-/** Las tarjetas de una fuente, por baseline. Ver el encabezado de la sección. */
-function armarTarjetas(
-  datos: DatosFuente,
-  idsPan: Set<string>,
-  idsPanq: Set<string>
-): Record<BaselinePan, TarjetaTramo[]> {
-  const pct = (panq: number, pan: number) => (pan > 0 ? Math.round((panq / pan) * 1000) / 10 : null);
-  const promedioDe = (b: BaselinePan) =>
-    datos.pan[b].filter((r) => idsPan.has(r.locId)).reduce((s, r) => s + r.kg, 0) / DIAS_BASELINE[b];
-
-  // Contra qué Harina PAN se compara un rango: la real del mismo rango (agoSep)
-  // o el promedio diario del baseline por los días hábiles del rango, a la
-  // escala de 42 (ver diasHabilesPiloto).
-  const panDe = (b: BaselinePan, desde: string, hasta: string) =>
-    b === "agoSep"
-      ? sumaKg(datos.panAgoSep, idsPan, desde, hasta)
-      : promedioDe(b) * diasHabilesPiloto(desde, hasta);
-
-  const fila = (b: BaselinePan): TarjetaTramo[] =>
-    TRAMOS_TARJETAS.map((t) => {
-      const panq = sumaKg(datos.panq, idsPanq, t.desde, t.hasta);
-      const panqAcum = sumaKg(datos.panq, idsPanq, RENDIMIENTO_DIARIO_DESDE, t.hasta);
-      return {
-        ...t,
-        panquecitasTon: Math.round((panq / 1000) * 100) / 100,
-        ratioPct: pct(panq, panDe(b, t.desde, t.hasta)),
-        ratioAcumPct: pct(panqAcum, panDe(b, RENDIMIENTO_DIARIO_DESDE, t.hasta)),
-      };
-    });
-
-  return { mayJul: fila("mayJul"), agoSep: fila("agoSep"), julSep: fila("julSep"), ago: fila("ago") };
-}
-
-function ultimoDiaDe(filas: FilaKg[]): string {
-  let ultimo = "";
-  for (const r of filas) {
-    const dia = diaPiloto(r.fecha);
-    if (dia && dia > ultimo) ultimo = dia;
-  }
-  return ultimo;
-}
-
-export async function getRendimientoBaselinePan(sector?: Sector): Promise<RendimientoBaselineResult> {
-  const vacioSegmento = { foco: RENDIMIENTO_3M_VACIO, todos: RENDIMIENTO_3M_VACIO };
-  const vacioRadar = { mayJul: vacioSegmento, agoSep: vacioSegmento, julSep: vacioSegmento, ago: vacioSegmento };
-  const vacioFacturado = {
-    mayJul: RENDIMIENTO_3M_VACIO,
-    agoSep: RENDIMIENTO_3M_VACIO,
-    julSep: RENDIMIENTO_3M_VACIO,
-    ago: RENDIMIENTO_3M_VACIO,
-  };
-  const vacioTarjetas = { mayJul: [], agoSep: [], julSep: [], ago: [] };
-  const vacio: RendimientoBaselineResult = {
-    radar: { completa: vacioRadar, ajustada: vacioRadar },
-    facturado: { completa: vacioFacturado, ajustada: vacioFacturado },
-    tarjetas: { radar: vacioTarjetas, facturado: vacioTarjetas },
-  };
-
-  const delSector = (ls: Location[]) => (sector ? ls.filter((l) => sectorGroup(l.oficina_venta) === sector) : ls);
-  const universoTotal = await getUniverseLocations();
-  const vigentes = vigentesAl(delSector(universoTotal), todayISO());
-  if (vigentes.length === 0) return vacio;
-  const fueraDeCartera = vigentesAl(delSector(await getVolumenLocations()), todayISO()).filter((l) =>
-    esFueraDeCartera(l.cohorte)
-  );
-
-  const supabase = createSupabaseServiceClient();
-  const [pan3MData, radarData, facturadoPanqData, facturadoPanData, todasLocations] = await Promise.all([
-    // Harina PAN de Radar de mayo a septiembre: todas las filas de los reportes
-    // subidos en "Radar 3 Meses", como en 4d.
-    fetchAllRows<{ sap_code: string; quantity_kg: number; date_of_sale: string }>(() =>
-      supabase
-        .from("radar_3m_ventas_dia")
-        .select("sap_code, quantity_kg, date_of_sale")
-        .eq("product_id", PRODUCT_IDS.HARINA_PAN)
-        .gte("date_of_sale", BASELINE_MAYJUL_DESDE)
-        .lte("date_of_sale", BASELINE_AGOSEP_HASTA)
-    ),
-    // Panquecitas de la Carga Radar.
-    getSellInFilas(PRODUCT_IDS.PANQUECITAS),
-    // Panquecitas facturadas (Pedidos y Facturado).
-    fetchAllRows<{ location_id: string; cantidad_facturada_kg: number; fecha: string }>(() =>
-      supabase
-        .from("sap_pedidos_facturados")
-        .select("location_id, cantidad_facturada_kg, fecha")
-        .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-    ),
-    // Harina PAN facturada: su propia carga (/facturado-hpm, migration 027).
-    // Si la tabla todavía no existe o no se ha cargado nada, la fuente
-    // "facturado" queda sin promedio en vez de romper el dashboard.
-    fetchAllRows<{ sap_code: string; cantidad_facturada_kg: number; fecha: string }>(() =>
-      supabase.from("facturado_hpm_dia").select("sap_code, cantidad_facturada_kg, fecha")
-    ).catch((error) => {
-      console.error("[getRendimientoBaselinePan] facturado_hpm_dia no disponible:", error);
-      return [] as { sap_code: string; cantidad_facturada_kg: number; fecha: string }[];
-    }),
-    // Lo facturado se acota por TODAS las locations (franquiciadas y
-    // distribuidoras incluidas), igual que getTotalFacturadoToneladas.
-    fetchAllRows<{ id: string; sap_code: string | null; oficina_venta: string | null; cohorte: string | null }>(() =>
-      supabase.from("locations").select("id, sap_code, oficina_venta, cohorte")
-    ),
-  ]);
-
-  const enRango = (fecha: string, desde: string, hasta: string) => fecha >= desde && fecha <= hasta;
-
-  // ── Radar ──
-  // Los reportes de Radar se resuelven por SAP_CODE contra la cartera de hoy,
-  // igual que en 4d.
-  const locIdBySapCode = new Map(universoTotal.map((l) => [l.sap_code.trim(), l.id]));
-  const radarPan: FilaKg[] = [];
-  for (const r of pan3MData) {
-    const locId = locIdBySapCode.get(r.sap_code.trim());
-    if (locId) radarPan.push({ locId, fecha: r.date_of_sale.slice(0, 10), kg: Number(r.quantity_kg) });
-  }
-  const radarMayJul = radarPan.filter((r) => enRango(r.fecha, BASELINE_MAYJUL_DESDE, BASELINE_MAYJUL_HASTA));
-  const radarAgoSep = radarPan.filter((r) => enRango(r.fecha, BASELINE_AGOSEP_DESDE, BASELINE_AGOSEP_HASTA));
-  // En VALOR ABSOLUTO, como la columna "KG corregido" (=ABS) del Excel de
-  // validación de DIENN (05-10-2026): una devolución suma como venta. Solo en
-  // este gráfico y sus tarjetas; el resto del dashboard resta las devoluciones.
-  const radarPanq: FilaKg[] = radarData.map((r) => ({
-    locId: r.location_id,
-    fecha: r.date_of_sale.slice(0, 10),
-    kg: Math.abs(Number(r.quantity_kg)),
-  }));
-  const radar: DatosFuente = {
-    panq: radarPanq,
-    pan: {
-      mayJul: radarMayJul,
-      agoSep: radarAgoSep,
-      julSep: [...radarMayJul.filter((r) => r.fecha.startsWith(BASELINE_JULIO)), ...radarAgoSep],
-      ago: radarAgoSep.filter((r) => r.fecha.startsWith(BASELINE_AGOSTO)),
-    },
-    panAgoSep: radarAgoSep,
-    ultimoDia: ultimoDiaDe(radarPanq),
-  };
-
-  // ── Facturado ──
-  const factPanq: FilaKg[] = facturadoPanqData.map((r) => ({
-    locId: r.location_id,
-    fecha: r.fecha.slice(0, 10),
-    kg: Number(r.cantidad_facturada_kg),
-  }));
-  // La Harina PAN facturada se guarda por SAP_CODE y se resuelve acá contra
-  // TODAS las locations (franquiciadas y distribuidoras incluidas).
-  const locIdPorSapCodeTodas = new Map(
-    todasLocations.filter((l) => l.sap_code).map((l) => [(l.sap_code ?? "").trim(), l.id])
-  );
-  const factPan: FilaKg[] = [];
-  for (const r of facturadoPanData) {
-    const locId = locIdPorSapCodeTodas.get(r.sap_code.trim());
-    if (locId) factPan.push({ locId, fecha: r.fecha.slice(0, 10), kg: Number(r.cantidad_facturada_kg) });
-  }
-  const factMayJul = factPan.filter((r) => enRango(r.fecha, BASELINE_MAYJUL_DESDE, BASELINE_MAYJUL_HASTA));
-  const factAgoSep = factPan.filter((r) => enRango(r.fecha, BASELINE_AGOSEP_DESDE, BASELINE_AGOSEP_HASTA));
-  const facturado: DatosFuente = {
-    panq: factPanq,
-    pan: {
-      mayJul: factMayJul,
-      agoSep: factAgoSep,
-      julSep: [...factMayJul.filter((r) => r.fecha.startsWith(BASELINE_JULIO)), ...factAgoSep],
-      ago: factAgoSep.filter((r) => r.fecha.startsWith(BASELINE_AGOSTO)),
-    },
-    panAgoSep: factAgoSep,
-    ultimoDia: ultimoDiaDe(factPanq),
-  };
-
-  // ── Poblaciones ──
-  type Cliente = (typeof vigentes)[number];
-  const esFoco = (l: Cliente) => !esSegmentoSinAlimentos(l.segmento_cliente);
-  const ids = (ls: Cliente[]) => new Set(ls.map((l) => l.id));
-  const carteraDe = (c: CarteraBaseline) => sinAmpliacionFranquiciados(vigentes, c === "ajustada");
-
-  const radarPorCartera = (c: CarteraBaseline) => {
-    const porSegmento = (b: BaselinePan) => {
-      const armar = (clientes: Cliente[], fuera: Cliente[]) =>
-        armarBaseline(radar, b, ids(clientes), new Set([...ids(clientes), ...ids(fuera)]), ids(fuera));
-      return {
-        foco: armar(carteraDe(c).filter(esFoco), fueraDeCartera.filter(esFoco)),
-        todos: armar(carteraDe(c), fueraDeCartera),
-      };
-    };
-    return {
-      mayJul: porSegmento("mayJul"),
-      agoSep: porSegmento("agoSep"),
-      julSep: porSegmento("julSep"),
-      ago: porSegmento("ago"),
-    };
-  };
-
-  // Facturado: todas las locations del sector, o todas en Global, igual que
-  // getTotalFacturadoToneladas. "Ajustada" saca a las 7 franquiciadas de la
-  // segunda tanda y a los PDV de esa tanda.
-  const franquiciadasCumana2 = new Set<string>(FRANQUICIADAS_CUMANA_2_SAP_CODES);
-  const idsFacturado = (c: CarteraBaseline) =>
-    new Set(
-      todasLocations
-        .filter((l) => !sector || sectorGroup(l.oficina_venta) === sector)
-        .filter(
-          (l) =>
-            c === "completa" ||
-            (!franquiciadasCumana2.has((l.sap_code ?? "").trim()) && !esAmpliacionFranquiciados(l))
-        )
-        .map((l) => l.id)
-    );
-  const facturadoPorCartera = (c: CarteraBaseline) => {
-    const idsFact = idsFacturado(c);
-    const armar = (b: BaselinePan) => armarBaseline(facturado, b, idsFact, idsFact, new Set());
-    return { mayJul: armar("mayJul"), agoSep: armar("agoSep"), julSep: armar("julSep"), ago: armar("ago") };
-  };
-
-  // Tarjetas: fijas en cartera ajustada. Radar, solo segmentos foco (DIENN,
-  // 07-12-2026); Facturado, todos (no se puede separar por segmento).
-  const ajustadaFoco = carteraDe("ajustada").filter(esFoco);
-  const fueraFoco = fueraDeCartera.filter(esFoco);
-  const idsFactAjustada = idsFacturado("ajustada");
-
-  return {
-    radar: { completa: radarPorCartera("completa"), ajustada: radarPorCartera("ajustada") },
-    facturado: { completa: facturadoPorCartera("completa"), ajustada: facturadoPorCartera("ajustada") },
-    tarjetas: {
-      radar: armarTarjetas(radar, ids(ajustadaFoco), new Set([...ids(ajustadaFoco), ...ids(fueraFoco)])),
-      facturado: armarTarjetas(facturado, idsFactAjustada, idsFactAjustada),
-    },
-  };
-}
-// ── 5. Cobertura y Comunicación por sector (semanal) ───────────────
-// Ver decisión #11: no hay datos reales de campañas de comunicación ni
-// metas por ciudad, así que se usa un proxy con datos existentes.
-// Cobertura = % acumulado de PDV visitados por mercaderista.
-// Comunicación = % acumulado de PDV con material POP presente.
-// "Ciudad" = sector (Barquisimeto Este / Cumaná); "meta" = universo del sector.
-
-export interface CoberturaComunicacionPoint {
-  bucket: string; // clave cronológica interna ("2026-08-04" | "2026-W32" | "2026-08")
-  label: string; // lo que se muestra en el eje X
-  [key: string]: string | number; // `${sector}_cobertura` / `${sector}_comunicacion`
-}
-
-function computeCoberturaComunicacionPoints(
-  relevantRows: { location_id: string; created_at: string; pop_present: boolean }[],
-  sectorByLocation: Map<string, Sector | null>,
-  universoBySectorAt: (sector: Sector, cierre: string) => number,
-  compradorIds: Set<string>,
-  granularity: TimeGranularity
-): CoberturaComunicacionPoint[] {
-  if (relevantRows.length === 0) return [];
-  const buckets = Array.from(new Set(relevantRows.map((r) => bucketKeyFor(r.created_at.slice(0, 10), granularity)))).sort();
-
-  const points: CoberturaComunicacionPoint[] = [];
-  for (const bucket of buckets) {
-    const rowsUpToBucket = relevantRows.filter((r) => bucketKeyFor(r.created_at.slice(0, 10), granularity) <= bucket);
-
-    const point: CoberturaComunicacionPoint = { bucket, label: bucketLabelFor(bucket, granularity) };
-    const cierre = bucketEndDate(bucket);
-    for (const sector of ["cumana", "barquisimeto_este"] as Sector[]) {
-      const sectorRows = rowsUpToBucket.filter((r) => sectorByLocation.get(r.location_id) === sector);
-
-      // Cobertura: visitados sobre la cartera de la zona VIGENTE al cierre del
-      // bucket. Con la cartera de hoy, las semanas previas a la ampliación
-      // mostrarían una cobertura hundida por PDV que aún no había que visitar.
-      const visitados = new Set(sectorRows.map((r) => r.location_id));
-      const universoSector = universoBySectorAt(sector, cierre);
-      point[`${sector}_cobertura`] = universoSector > 0 ? Math.round((visitados.size / universoSector) * 1000) / 10 : 0;
-
-      // Comunicación (material POP): solo sobre los visitados que ADEMÁS tienen
-      // ventas en SAP (Radar > 0).
-      const sectorRowsConVenta = sectorRows.filter((r) => compradorIds.has(r.location_id));
-      const visitadosConVenta = new Set(sectorRowsConVenta.map((r) => r.location_id));
-      const conPop = new Set(sectorRowsConVenta.filter((r) => r.pop_present).map((r) => r.location_id));
-      point[`${sector}_comunicacion`] =
-        visitadosConVenta.size > 0 ? Math.round((conPop.size / visitadosConVenta.size) * 1000) / 10 : 0;
-    }
-    points.push(point);
-  }
-
-  return points;
-}
-
-/** Un punto acumulado por cada día/semana/mes con datos — las tres calculadas de una sola pasada por Supabase. */
-export async function getCoberturaComunicacionPorSector(): Promise<Record<TimeGranularity, CoberturaComunicacionPoint[]>> {
-  const empty = { day: [], week: [], month: [] };
+export async function getRecompraFoco(sector?: Sector): Promise<RecompraFocoResult> {
   const universo = await getUniverseLocations();
-  if (universo.length === 0) return empty;
-
-  // Cobertura se mide sobre la cartera TOTAL por zona; la comunicación (material
-  // POP) solo sobre los visitados que ADEMÁS tienen ventas en SAP (Radar > 0) —
-  // decisión con Alejandro (11-08-2026). Ver computeCoberturaComunicacionPoints.
-  const compradorIds = await getCompradorLocationIds();
-
-  // Cartera por zona, pero evaluada a una fecha: el denominador de cobertura
-  // crece cuando entra una tanda nueva y no antes. Ver src/lib/cohortes.ts.
-  const universoPorSector = new Map<Sector, Location[]>();
-  for (const sector of ["cumana", "barquisimeto_este"] as Sector[]) {
-    universoPorSector.set(
-      sector,
-      universo.filter((l) => sectorGroup(l.oficina_venta) === sector)
-    );
+  const foco = new Map(
+    universo
+      .filter((l) => (!sector || sectorGroup(l.oficina_venta) === sector) && !esSegmentoSinAlimentos(l.segmento_cliente))
+      .map((l) => [l.id, l.fecha_incorporacion ?? null])
+  );
+  const dias = new Map<string, Set<string>>();
+  for (const f of await leerFechasRadar()) {
+    if (!foco.has(f.location_id) || !estabaIncorporado(foco.get(f.location_id), f.fecha)) continue;
+    if (!dias.has(f.location_id)) dias.set(f.location_id, new Set());
+    dias.get(f.location_id)!.add(f.fecha);
   }
-  const universoBySectorAt = (sector: Sector, cierre: string) =>
-    vigentesAl(universoPorSector.get(sector) ?? [], cierre).length;
-  const sectorByLocation = new Map(universo.map((l) => [l.id, sectorGroup(l.oficina_venta)]));
-
-  const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("location_id, created_at, pop_present")
-      .order("created_at")
-  );
-
-  const rows = (data ?? []) as { location_id: string; created_at: string; pop_present: boolean }[];
-  // Mismo criterio que el denominador: una visita anterior a la incorporación
-  // del cliente no cuenta como cobertura de un período en el que ese PDV
-  // todavía no era cartera.
-  const incorporacionPorId = new Map(universo.map((l) => [l.id, l.fecha_incorporacion ?? null]));
-  const relevantRows = rows.filter(
-    (r) =>
-      sectorByLocation.has(r.location_id) &&
-      estabaIncorporado(incorporacionPorId.get(r.location_id), r.created_at.slice(0, 10))
-  );
-  if (relevantRows.length === 0) return empty;
-
+  const compradores = dias.size;
+  const conRecompra = [...dias.values()].filter((d) => d.size >= 2).length;
   return {
-    day: computeCoberturaComunicacionPoints(relevantRows, sectorByLocation, universoBySectorAt, compradorIds, "day"),
-    week: computeCoberturaComunicacionPoints(relevantRows, sectorByLocation, universoBySectorAt, compradorIds, "week"),
-    month: computeCoberturaComunicacionPoints(relevantRows, sectorByLocation, universoBySectorAt, compradorIds, "month"),
+    pct: compradores > 0 ? Math.round((conRecompra / compradores) * 1000) / 10 : 0,
+    conRecompra,
+    compradores,
   };
 }
 
@@ -2108,13 +880,7 @@ export async function getCoberturaComunicacionPorSector(): Promise<Record<TimeGr
 
 /** Cantidad Pedido (kg) por PDV, cruda de Pedidos y Facturado (no de Carga Radar). */
 async function getCantidadPedidoTotalsByLocation(productId: string): Promise<Map<string, number>> {
-  const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_pedidos_facturados")
-      .select("location_id, cantidad_pedido_kg")
-      .eq("product_id", productId)
-  );
+  const data = [...(await leerPedidosFacturados())];
 
   const totals = new Map<string, number>();
   for (const row of (data ?? []) as { location_id: string; cantidad_pedido_kg: number }[]) {
@@ -2161,7 +927,7 @@ export interface RankingSegmentoRow {
 export async function getRankingVolumenPorSegmento(sector?: Sector): Promise<RankingSegmentoRow[]> {
   const universoTotal = await getUniverseLocations();
   const delSector = sector ? universoTotal.filter((l) => sectorGroup(l.oficina_venta) === sector) : universoTotal;
-  const universo = vigentesAl(delSector, todayISO());
+  const universo = vigentesAl(delSector, fechaCorte());
   if (universo.length === 0) return [];
 
   const panqRadarTotals = await getSellInTotalsByLocation(PRODUCT_IDS.PANQUECITAS);
@@ -2169,15 +935,14 @@ export async function getRankingVolumenPorSegmento(sector?: Sector): Promise<Ran
   // Días del período: DÍAS HÁBILES desde el 03-08-2026 (mismo arranque que el
   // gráfico de rendimiento diario) hasta la última fecha con Radar de
   // Panquecitas. Hábiles porque el producto se despacha de lunes a viernes.
-  const supabase = createSupabaseServiceClient();
-  const fechasData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0 && r.date_of_sale >= RENDIMIENTO_DIARIO_DESDE));
+  const fechasData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS).then((f) => f.filter((r) => r.quantity_kg > 0 && r.date_of_sale >= inicioConteo()));
 
   const fechas = ((fechasData ?? []) as { date_of_sale: string }[]).map((r) => r.date_of_sale.slice(0, 10));
   // Si el reporte cierra en sábado o domingo, esa venta se imputa al lunes
   // siguiente (ver siguienteDiaHabil), así que el período llega hasta ese lunes.
   const diasPeriodo =
     fechas.length > 0
-      ? contarDiasHabiles(RENDIMIENTO_DIARIO_DESDE, siguienteDiaHabil(fechas[fechas.length - 1]))
+      ? contarDiasHabiles(inicioConteo(), siguienteDiaHabil(fechas[fechas.length - 1]))
       : 1;
 
   const bySegmento = new Map<string, Location[]>();
@@ -2210,7 +975,7 @@ export async function getDetalleClientesPorSegmento(sector?: Sector): Promise<De
   const universoTotal = await getUniverseLocations();
   const delSector = sector ? universoTotal.filter((l) => sectorGroup(l.oficina_venta) === sector) : universoTotal;
   // Tabla de "ahora mismo": solo los clientes ya incorporados a la fecha.
-  const universo = vigentesAl(delSector, todayISO());
+  const universo = vigentesAl(delSector, fechaCorte());
   if (universo.length === 0) return [];
 
   // Penetración: clientes con Radar > 0 (Carga Radar — no Pedidos y
@@ -2221,13 +986,7 @@ export async function getDetalleClientesPorSegmento(sector?: Sector): Promise<De
   const hmpTotals = await getSellInTotalsByLocation(PRODUCT_IDS.HARINA_PAN);
   const denomPenetracion = universo.length;
 
-  const supabase = createSupabaseServiceClient();
-  const data = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("radar_ventas_fechas")
-      .select("location_id, fecha")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-  );
+  const data = [...(await leerFechasRadar())];
 
   const fechasRows = (data ?? []) as { location_id: string; fecha: string }[];
   // Recompra de esta tabla (Detalle por segmento) = clientes con Radar en ≥2
@@ -2326,6 +1085,7 @@ export async function getConversionDegustaciones(sector?: Sector): Promise<Conve
         "location_id, report_date, worker_first_name, worker_last_name, worker_cedula, tickets_entregados, tickets_recibidos, tickets_intactos"
       )
   );
+  rows = rows.filter((r) => enRango(r.report_date));
   // Por ciudad: solo las degustaciones de PDV del universo de ese sector.
   if (sector) {
     const ids = await getUniverseLocationIds(sector);
@@ -2374,88 +1134,6 @@ export async function getConversionDegustaciones(sector?: Sector): Promise<Conve
     conversions,
     rate: samples > 0 ? Math.round((conversions / samples) * 100 * 10) / 10 : 0,
     detalle,
-  };
-}
-
-// ── 8. Demanda Insatisfecha ─────────────────────────────────────────
-// Tres series acumuladas en el tiempo para Panquecitas: cuánto se ha
-// pedido (Cantidad Pedido), cuánto se ha facturado (Cantidad Facturada) —
-// ambas de Pedidos y Facturado — y cuánto confirma el Radar como
-// realmente despachado al anaquel. El acumulado es corrido (no por
-// período) para poder ver si el pedido siempre se mantiene por encima de
-// lo facturado/Radar o si en algún punto se estabilizan — esa brecha es
-// la demanda que todavía no se resuelve. Ver pedido de Alejandro (08-08-2026).
-
-export interface DemandaInsatisfechaPoint {
-  bucket: string;
-  label: string;
-  pedidoKg: number;
-  facturadoKg: number;
-  radarKg: number;
-}
-
-function computeDemandaInsatisfechaPoints(
-  pedido: { date: string; kg: number }[],
-  facturado: { date: string; kg: number }[],
-  radar: { date: string; kg: number }[],
-  granularity: TimeGranularity
-): DemandaInsatisfechaPoint[] {
-  const buckets = Array.from(
-    new Set([...pedido, ...facturado, ...radar].map((r) => bucketKeyFor(r.date, granularity)))
-  ).sort();
-
-  const sumUpTo = (rows: { date: string; kg: number }[], bucket: string) =>
-    rows
-      .filter((r) => bucketKeyFor(r.date, granularity) <= bucket)
-      .reduce((s, r) => s + r.kg, 0);
-
-  return buckets.map((bucket) => ({
-    bucket,
-    label: bucketLabelFor(bucket, granularity),
-    pedidoKg: Math.round(sumUpTo(pedido, bucket) * 10) / 10,
-    facturadoKg: Math.round(sumUpTo(facturado, bucket) * 10) / 10,
-    radarKg: Math.round(sumUpTo(radar, bucket) * 10) / 10,
-  }));
-}
-
-export async function getDemandaInsatisfecha(sector?: Sector): Promise<Record<TimeGranularity, DemandaInsatisfechaPoint[]>> {
-  const empty = { day: [], week: [], month: [] };
-  const [pedidoFacturadoIds, radarIds] = await Promise.all([
-    getPedidosFacturadosLocationIds(sector),
-    getUniverseLocationIds(sector),
-  ]);
-  if (pedidoFacturadoIds.size === 0 && radarIds.size === 0) return empty;
-
-  const supabase = createSupabaseServiceClient();
-  const [pedidoFacturadoData, radarData] = await Promise.all([
-    fetchAllRows<unknown>(() =>
-      supabase
-        .from("sap_pedidos_facturados")
-        .select("location_id, cantidad_pedido_kg, cantidad_facturada_kg, fecha")
-        .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-    ),
-    getSellInFilas(PRODUCT_IDS.PANQUECITAS),
-  ]);
-
-  const pedidoFacturadoRows = ((pedidoFacturadoData ?? []) as {
-    location_id: string;
-    cantidad_pedido_kg: number;
-    cantidad_facturada_kg: number;
-    fecha: string;
-  }[]).filter((r) => pedidoFacturadoIds.has(r.location_id));
-
-  const pedido = pedidoFacturadoRows.map((r) => ({ date: r.fecha, kg: r.cantidad_pedido_kg }));
-  const facturado = pedidoFacturadoRows.map((r) => ({ date: r.fecha, kg: r.cantidad_facturada_kg }));
-  const radar = ((radarData ?? []) as readonly { location_id: string; quantity_kg: number; date_of_sale: string }[])
-    .filter((r) => radarIds.has(r.location_id))
-    .map((r) => ({ date: r.date_of_sale, kg: r.quantity_kg }));
-
-  if (pedido.length === 0 && facturado.length === 0 && radar.length === 0) return empty;
-
-  return {
-    day: computeDemandaInsatisfechaPoints(pedido, facturado, radar, "day"),
-    week: computeDemandaInsatisfechaPoints(pedido, facturado, radar, "week"),
-    month: computeDemandaInsatisfechaPoints(pedido, facturado, radar, "month"),
   };
 }
 
@@ -2517,9 +1195,9 @@ export async function getStockOut(sector?: Sector): Promise<StockOutResult> {
   const empty: StockOutResult = { enStockOut: 0, universo: 0, clientes: [] };
   const universo = await getUniverseLocations();
   const delSector = sector ? universo.filter((l) => sectorGroup(l.oficina_venta) === sector) : universo;
-  // Solo la cartera que los mercaderistas visitan: la tanda "Piloto original".
-  const delPiloto = delSector.filter((l) => (l.cohorte ?? "").trim() === COHORTE_PILOTO_ORIGINAL.nombre);
-  const universoFiltrado = vigentesAl(delPiloto, todayISO());
+  // Toda la cartera vigente (MVP de enero 2027): ya no hay "piloto original".
+  // Los PDV sin visita de mercaderista se descartan más abajo.
+  const universoFiltrado = vigentesAl(delSector, fechaCorte());
   const ids = new Set(universoFiltrado.map((l) => l.id));
   if (ids.size === 0) return empty;
 
@@ -2534,12 +1212,7 @@ export async function getStockOut(sector?: Sector): Promise<StockOutResult> {
 
   // Última visita por PDV comprador. Si en ella no hubo acceso al depósito el
   // PDV no es verificable y se descarta (no entra ni al conteo ni al universo).
-  const visitsData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("id, location_id, created_at, deposit_access, total_units_anaquel, product_location, product_location_other")
-      .order("created_at", { ascending: false })
-  );
+  const visitsData = [...(await leerVisitas())];
 
   type Visita = {
     id: string;
@@ -2626,13 +1299,7 @@ export async function getMaterialPopPreciador(sector?: Sector): Promise<Material
   if (ids.size === 0) return empty;
   const compradorIds = await getCompradorLocationIds();
 
-  const supabase = createSupabaseServiceClient();
-  const visitsData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("location_id, created_at, pop_price_tag")
-      .order("created_at", { ascending: false })
-  );
+  const visitsData = [...(await leerVisitas())];
 
   type Visita = { location_id: string; pop_price_tag: boolean | null };
   const lastVisit = new Map<string, Visita>();
@@ -2656,152 +1323,8 @@ export async function getMaterialPopPreciador(sector?: Sector): Promise<Material
   };
 }
 
-// ── 11. Posición del producto en PDV (DIENN) ────────────────────────
-// Distribución de dónde ubican el producto los mercaderistas (product_location),
-// entre clientes con presencia del producto (última visita). Un cliente puede
-// tener el producto en más de una ubicación, así que cuenta en cada categoría.
-
-export interface PosicionPdvPoint {
-  categoria: string;
-  clientes: number;
-}
-
-// Consolida el texto libre de "otra categoría" en categorías fijas del
-// anaquel. El mercaderista lo escribe a mano, así que se normaliza a
-// minúsculas y sin acentos antes de buscar palabras clave. Si no calza con
-// ninguna, se conserva el texto tal cual (una categoría propia).
 function stripAccents(s: string): string {
   return s.normalize("NFD").replace(/\p{Diacritic}/gu, "");
-}
-
-// Exportada además para el Reporte de Mercaderistas (reporte-mercaderistas.ts),
-// que muestra la misma ubicación de anaquel por PDV: la consolidación del texto
-// libre tiene que ser la misma en los dos lados o las categorías no cuadran.
-export function agruparCategoriaAnaquel(raw: string): string {
-  const t = stripAccents(raw.toLowerCase());
-  const has = (...kws: string[]) => kws.some((k) => t.includes(k));
-  // Coincidencia por palabra completa: para tokens cortos (ej. "pan") que si
-  // no, aparecerían como subcadena dentro de otras palabras ("acompaña" →
-  // "acompana" contiene "pan") y ensuciarían la categoría.
-  const hasWord = (...kws: string[]) => kws.some((k) => new RegExp(`\\b${k}\\b`).test(t));
-  //
-  // ── Cómo categorizar (leer antes de agregar palabras nuevas) ─────────────
-  // El mercaderista escribe el texto a mano; se normaliza a minúsculas y sin
-  // acentos y se busca por palabra clave. El ORDEN importa: gana la primera
-  // categoría que calce. Al entrar una palabra nueva, métela en el grupo que
-  // corresponda de abajo (o crea uno nuevo manteniendo el orden de prioridad).
-  //
-  // 1) Ubicaciones físicas (no son categorías de producto): máxima prioridad.
-  if (has("mostrador", "caja")) return "Caja";
-  if (has("entrada")) return "Entrada"; // "entrada", "frente a la entrada", "en la entrada"…
-  // 2) Categorías de producto vecinas.
-  if (has("harina pan", "harina de maiz") || hasWord("pan")) return "Harina PAN";
-  if (has("crema de arroz", "leche", "avena", "cereal") || hasWord("arroz"))
-    return "Leche, Crema de arroz y Cereales";
-  if (has("chocolate", "nucita", "chucheria", "galleta", "dulce")) return "Dulces/ Chucherías";
-  if (has("margarita", "enlatados", "rikesa", "endiablado", "atun")) return "Enlatados";
-  if (has("jugos")) return "Jugos";
-  if (has("margarina", "mantequilla", "mavesa")) return "Mavesa";
-  return raw.trim();
-}
-
-export async function getPosicionPdv(sector?: Sector): Promise<PosicionPdvPoint[]> {
-  const ids = await getUniverseLocationIds(sector);
-  if (ids.size === 0) return [];
-
-  const supabase = createSupabaseServiceClient();
-  const visitsData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("location_id, created_at, product_present, product_location, product_location_other")
-      .order("created_at", { ascending: false })
-  );
-
-  type Visita = {
-    location_id: string;
-    product_present: boolean;
-    product_location: string[] | null;
-    product_location_other: string | null;
-  };
-  const lastVisit = new Map<string, Visita>();
-  for (const v of (visitsData ?? []) as Visita[]) {
-    if (!ids.has(v.location_id)) continue;
-    if (!lastVisit.has(v.location_id)) lastVisit.set(v.location_id, v);
-  }
-
-  // "Junto a harina de trigo" es una categoría fija; "otra categoría" se
-  // desglosa por lo que escribió a mano el mercaderista en
-  // product_location_other, pero ese texto libre genera decenas de barras
-  // casi-duplicadas ("Atún Margarita", "jugos naturales", "mantequilla
-  // Mavesa"…). Se consolidan en categorías fijas por palabra clave (ver
-  // agruparCategoriaAnaquel).
-  const HARINA_TRIGO = "Junto a harina de trigo";
-  const counts = new Map<string, number>();
-  const add = (categoria: string) => counts.set(categoria, (counts.get(categoria) ?? 0) + 1);
-
-  for (const v of lastVisit.values()) {
-    if (v.product_present !== true || !v.product_location) continue;
-    if (v.product_location.includes("HARINA_TRIGO")) add(HARINA_TRIGO);
-    if (v.product_location.includes("OTRA_CATEGORIA")) {
-      const especifica = v.product_location_other?.trim();
-      add(especifica && especifica.length > 0 ? agruparCategoriaAnaquel(especifica) : "Otra categoría (sin especificar)");
-    }
-  }
-
-  return Array.from(counts.entries())
-    .map(([categoria, clientes]) => ({ categoria, clientes }))
-    // Harina de trigo primero; el resto por cantidad de clientes desc.
-    .sort((a, b) =>
-      a.categoria === HARINA_TRIGO ? -1 : b.categoria === HARINA_TRIGO ? 1 : b.clientes - a.clientes
-    );
-}
-
-// ── 11b. Posición en PDV por cliente (para cruzar con Sell-Out) ─────
-// Categorías de posición de la última visita, por cliente. El gráfico de
-// "Sell-Out por posición en PDV" cruza esto (client-side) con el Sell-Out
-// por cliente ya filtrado, para ver qué ubicación genera más venta. No se
-// filtra por sector aquí: el cruce con el Sell-Out (ya filtrado) lo acota.
-
-export interface PosicionClienteRow {
-  locationId: string;
-  categorias: string[];
-}
-
-export async function getPosicionPorCliente(): Promise<PosicionClienteRow[]> {
-  const supabase = createSupabaseServiceClient();
-  const visitsData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("location_id, created_at, product_present, product_location, product_location_other")
-      .order("created_at", { ascending: false })
-  );
-
-  type Visita = {
-    location_id: string;
-    product_present: boolean;
-    product_location: string[] | null;
-    product_location_other: string | null;
-  };
-  const lastVisit = new Map<string, Visita>();
-  for (const v of (visitsData ?? []) as Visita[]) {
-    if (!lastVisit.has(v.location_id)) lastVisit.set(v.location_id, v);
-  }
-
-  const HARINA_TRIGO = "Junto a harina de trigo";
-  const rows: PosicionClienteRow[] = [];
-  for (const [locationId, v] of lastVisit) {
-    if (v.product_present !== true || !v.product_location) continue;
-    const categorias: string[] = [];
-    if (v.product_location.includes("HARINA_TRIGO")) categorias.push(HARINA_TRIGO);
-    if (v.product_location.includes("OTRA_CATEGORIA")) {
-      const especifica = v.product_location_other?.trim();
-      categorias.push(
-        especifica && especifica.length > 0 ? agruparCategoriaAnaquel(especifica) : "Otra categoría (sin especificar)"
-      );
-    }
-    if (categorias.length > 0) rows.push({ locationId, categorias });
-  }
-  return rows;
 }
 
 // ── 12. Cartera por ciudad × modelo (volumen Radar + efectividad) ───
@@ -2819,7 +1342,7 @@ export async function getPosicionPorCliente(): Promise<PosicionClienteRow[]> {
 
 const CIUDAD_POR_SECTOR: Record<Sector, string> = {
   cumana: "Cumaná",
-  barquisimeto_este: "Cabudare",
+  barquisimeto: "Cabudare",
 };
 
 // ── 12. Precio Correcto (PVP capturado en campo vs. objetivo por ciudad) ──
@@ -2844,16 +1367,10 @@ function clasificarPrecio(observado: number, target: number): EstadoPrecio {
 }
 
 export async function getPrecioCorrecto(): Promise<PrecioCorrectoRow[]> {
-  const universo = vigentesAl(await getUniverseLocations(), todayISO());
+  const universo = vigentesAl(await getUniverseLocations(), fechaCorte());
   if (universo.length === 0) return [];
 
-  const supabase = createSupabaseServiceClient();
-  const visitsData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("mercaderista_visits")
-      .select("location_id, created_at, price_400, price_400_na, price_800, price_800_na")
-      .order("created_at", { ascending: false })
-  );
+  const visitsData = [...(await leerVisitas())];
 
   type Visita = {
     location_id: string;
@@ -3023,8 +1540,8 @@ export interface CarteraSegmentoResult {
 }
 
 // Claves de Sector (no las etiquetas de PILOT_SECTORS: "Cumaná" / "Barquisimeto Este").
-// segKey y totalPorSector usan "cumana" | "barquisimeto_este".
-const SECTOR_KEYS: Sector[] = ["cumana", "barquisimeto_este"];
+// segKey y totalPorSector usan "cumana" | "barquisimeto".
+const SECTOR_KEYS: Sector[] = ["cumana", "barquisimeto"];
 
 export async function getCarteraPorSegmento(): Promise<CarteraSegmentoResult> {
   const emptyGran = (): Record<TimeGranularity, CarteraTotalDiaPunto[]> => ({ day: [], week: [], month: [] });
@@ -3083,22 +1600,10 @@ export async function getCarteraPorSegmento(): Promise<CarteraSegmentoResult> {
   const locSet = new Set(clientes.map((c) => c.locId));
   const incorporacionPorLoc = new Map(clientes.map((c) => [c.locId, c.fecha_incorporacion]));
 
-  const supabase = createSupabaseServiceClient();
   const radarData = await getSellInFilas(PRODUCT_IDS.PANQUECITAS);
-  const factData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_pedidos_facturados")
-      .select("location_id, fecha")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .gt("cantidad_facturada_kg", 0)
-  );
-  const pedidoData = await fetchAllRows<unknown>(() =>
-    supabase
-      .from("sap_pedidos_facturados")
-      .select("location_id, fecha")
-      .eq("product_id", PRODUCT_IDS.PANQUECITAS)
-      .gt("cantidad_pedido_kg", 0)
-  );
+  const pedidosFacturados = await leerPedidosFacturados();
+  const factData = pedidosFacturados.filter((r) => r.cantidad_facturada_kg > 0);
+  const pedidoData = pedidosFacturados.filter((r) => r.cantidad_pedido_kg > 0);
 
   // Además de pertenecer a la cartera, la venta tiene que ser POSTERIOR a la
   // incorporación del cliente: si no, un cliente de una tanda nueva con
@@ -3239,7 +1744,7 @@ export async function getCarteraPorSegmento(): Promise<CarteraSegmentoResult> {
     const pedidoScope = sector ? pedido.filter((r) => locScope.has(r.location_id)) : pedido;
     // Activación aterrizada: la cartera vigente HOY es el denominador fijo de
     // todos los buckets; el numerador es el mismo de la acumulada normal.
-    const carteraHoy = vigentesAl(clientesScope, todayISO());
+    const carteraHoy = vigentesAl(clientesScope, fechaCorte());
     // Aterrizada "a escala": la misma cartera de hoy sin los PDV de segmentos no
     // vendibles que, con todo el Radar cargado, siguen sin comprar.
     const activosAlFinal = new Set(radarScope.filter((r) => r.quantity_kg > 0).map((r) => r.location_id));

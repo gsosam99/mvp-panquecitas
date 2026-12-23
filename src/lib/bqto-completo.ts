@@ -1,19 +1,21 @@
 // Ciudades completas — ratios aparte del piloto (DIENN, 24-09-2026).
 // Empezó con Barquisimeto; Cumaná y la suma de las dos usan el mismo cálculo.
 //
-// Toma la Harina PAN de 3 meses de TODA la ciudad (reporte Radar
-// N7_V_SD88_WEB_001, tabla bqto_3m_ventas) y responde:
-//   1. cuánto se vendió en los 3 meses, por mes y por día;
+// Toma la Harina PAN del proxy (año de referencia, tabla proxy_ventas_mes) de
+// TODA la ciudad, esté o no en la cartera, y responde:
+//   1. cuánto se vende al mes y por día hábil, con el mismo cálculo del proxy
+//      del dashboard (roll-over de 3 meses sin el más alto ni el más bajo);
 //   2. cuánto es el 4% de eso al mes y en 4 meses, para todos los clientes y
 //      solo para los segmentos foco;
-//   3. cuánto volumen daría activar la ciudad completa con el perfil de hoy
-//      del piloto POR TIPO DE CLIENTE (activación y kg por cliente de cada
-//      tipo), y cómo queda contra ese 4%, con y sin los clientes gigantes.
+//   3. cuánto volumen daría activar la ciudad completa con el perfil de la
+//      cartera POR TIPO DE CLIENTE (activación y kg por cliente de cada tipo),
+//      y cómo queda contra ese 4%, con y sin los clientes gigantes.
 //
 // Puro, sin dependencias de servidor, igual que segmentos.ts: el cálculo se
 // puede auditar y reutilizar sin Supabase.
 
 import { DIAS_HABILES_3M } from "@/lib/business-days";
+import { proxyEstandar } from "@/lib/proxy-calc";
 import { foldSegmento } from "@/lib/segmentos";
 import type { Sector } from "@/lib/sectors";
 
@@ -25,7 +27,7 @@ import type { Sector } from "@/lib/sectors";
  * piloto: solo el piloto total (DIENN, 25-09-2026).
  */
 export const CIUDADES_COMPLETAS: Record<CiudadCompleta, { nombre: string; sector: Sector | null }> = {
-  barquisimeto: { nombre: "Barquisimeto", sector: "barquisimeto_este" },
+  barquisimeto: { nombre: "Barquisimeto", sector: "barquisimeto" },
   guanare: { nombre: "Guanare", sector: null },
   maracay: { nombre: "Maracay", sector: null },
   barcelona: { nombre: "Barcelona", sector: null },
@@ -92,14 +94,15 @@ export function esTipoFoco(tipo: string | null | undefined): boolean {
   return !TIPOS_NO_FOCO_FOLDED.has(foldSegmento(tipo));
 }
 
-/** Una fila del reporte tal como se guarda: cliente + material + día. */
+/** Harina PAN de un cliente en un mes del año de referencia. */
 export interface BqtoFila {
   ciudad: string;
   sap_code: string;
   client_name?: string | null;
   tipo_cliente: string | null;
   quantity_kg: number;
-  date_of_sale: string;
+  /** Primer día del mes, "YYYY-MM-01". */
+  mes: string;
 }
 
 export interface BqtoTipoRow {
@@ -113,17 +116,16 @@ export interface BqtoResumen {
   /** Σ de todas las filas (devoluciones restan). */
   totalKg: number;
   totalFocoKg: number;
-  porMes: { mes: string; kg: number }[];
-  meses: number;
-  /** Días distintos con venta en el archivo: el divisor del promedio diario. */
-  dias: number;
+  /** Primer y último mes con venta, "YYYY-MM-01". */
   desde: string;
   hasta: string;
   /** Clientes con venta neta > 0. */
   clientes: number;
   clientesFoco: number;
+  /** Proxy de la ciudad × los días hábiles de un mes. */
   promedioMesKg: number;
   promedioMesFocoKg: number;
+  /** Proxy de la ciudad, en kg por día hábil. */
   promedioDiaKg: number;
   porTipo: BqtoTipoRow[];
   /** Cada cliente con venta neta > 0, con su Harina PAN mensual: base de la proyección por tipo. */
@@ -137,9 +139,9 @@ export interface ClienteZona {
   nombre: string;
   tipo: string;
   foco: boolean;
-  /** Harina PAN de los 3 meses (neta). */
+  /** Harina PAN del año de referencia (neta). */
   kg: number;
-  /** kg ÷ meses del archivo de su ciudad. */
+  /** Su parte del promedio mensual de la ciudad, según su peso en el año. */
   panMes: number;
 }
 
@@ -150,15 +152,12 @@ export function resumenBqto(filas: BqtoFila[]): BqtoResumen | null {
 
   const porCliente = new Map<string, { ciudad: string; sap_code: string; nombre: string; kg: number; tipo: string }>();
   const porMes = new Map<string, number>();
-  const dias = new Set<string>();
   let totalKg = 0;
 
   for (const f of filas) {
     const kg = Number(f.quantity_kg) || 0;
-    const dia = f.date_of_sale.slice(0, 10);
     totalKg += kg;
-    dias.add(dia);
-    porMes.set(dia.slice(0, 7), (porMes.get(dia.slice(0, 7)) ?? 0) + kg);
+    porMes.set(f.mes, (porMes.get(f.mes) ?? 0) + kg);
     // Llave con la ciudad: en la vista combinada un mismo código de dos
     // ciudades no se funde en un solo cliente.
     const llave = `${f.ciudad}|${f.sap_code}`;
@@ -199,8 +198,12 @@ export function resumenBqto(filas: BqtoFila[]): BqtoResumen | null {
     }
   }
 
-  const diasOrdenados = [...dias].sort();
-  const meses = Math.max(1, porMes.size);
+  const mesesOrdenados = [...porMes.keys()].sort();
+  const promedioDiaKg = proxyEstandar(porMes).kgDia;
+  const promedioMesKg = promedioDiaKg * DIAS_HABILES_MES;
+  // El proxy se calcula sobre el total de la ciudad y se reparte según el peso
+  // de cada cliente en el año: así la suma de los clientes da el proxy.
+  const parte = (kg: number) => (totalKg > 0 ? (promedioMesKg * kg) / totalKg : 0);
   const clientesZona: ClienteZona[] = [...porCliente.values()]
     .filter((c) => c.kg > 0)
     .map((c) => ({
@@ -210,21 +213,18 @@ export function resumenBqto(filas: BqtoFila[]): BqtoResumen | null {
       tipo: c.tipo,
       foco: esTipoFoco(c.tipo === SIN_TIPO ? null : c.tipo),
       kg: c.kg,
-      panMes: c.kg / meses,
+      panMes: parte(c.kg),
     }));
   return {
     totalKg,
     totalFocoKg,
-    porMes: [...porMes.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([mes, kg]) => ({ mes, kg })),
-    meses,
-    dias: dias.size,
-    desde: diasOrdenados[0],
-    hasta: diasOrdenados[diasOrdenados.length - 1],
+    desde: mesesOrdenados[0],
+    hasta: mesesOrdenados[mesesOrdenados.length - 1],
     clientes,
     clientesFoco,
-    promedioMesKg: totalKg / meses,
-    promedioMesFocoKg: totalFocoKg / meses,
-    promedioDiaKg: totalKg / Math.max(1, dias.size),
+    promedioMesKg,
+    promedioMesFocoKg: parte(totalFocoKg),
+    promedioDiaKg,
     porTipo: [...porTipo.values()].sort((a, b) => b.kg - a.kg),
     porCliente: clientesZona,
   };
@@ -232,9 +232,8 @@ export function resumenBqto(filas: BqtoFila[]): BqtoResumen | null {
 
 /**
  * Resumen de varias ciudades juntas. Totales y clientes son la suma de todas
- * las filas; los PROMEDIOS mensual y diario son la suma de los promedios de
- * cada ciudad. Si los archivos no cubren los mismos meses, dividir el total
- * combinado entre la unión de meses daría un promedio por debajo del real.
+ * las filas; los PROMEDIOS son la suma de los de cada ciudad, para que la
+ * combinación siempre cuadre con las ciudades por separado.
  */
 export function resumenCombinado(filasPorCiudad: BqtoFila[][]): BqtoResumen | null {
   const conDatos = filasPorCiudad.filter((f) => f.length > 0);

@@ -1,16 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { fijarRango, rangoPorDefecto } from "@/lib/rango";
 import { requireDashboardRole } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { KpiCard } from "@/components/dashboard/KpiCard";
-import { Bqto3MDropzone } from "@/components/admin/Bqto3MDropzone";
-import { getBqto3MFilas, getPerfilPiloto } from "@/lib/bqto-queries";
+import { getCiudadesConProxy, getHarinaPanCiudad, getPerfilPiloto } from "@/lib/bqto-queries";
 import {
   CIUDAD_FIJA,
   CIUDADES,
   CIUDADES_COMPLETAS,
-  DIAS_HABILES_MES,
   MESES_PROYECCION,
   META_PCT,
   esCiudadCompleta,
@@ -19,7 +18,6 @@ import {
   resumenBqto,
   resumenCombinado,
   sumarEscenarios,
-  TIPOS_NO_FOCO,
   ZONAS_VARIABLES,
   type BqtoFila,
   type BqtoResumen,
@@ -33,7 +31,7 @@ import {
 export const metadata: Metadata = { title: "Ciudades completas — Panquecitas" };
 
 // Módulo aparte de DIENN (24-09-2026): ratios de ciudades completas con la
-// Harina PAN de 3 meses de toda la ciudad — Barquisimeto, Guanare, Maracay,
+// Harina PAN del proxy de toda la ciudad — Barquisimeto, Guanare, Maracay,
 // Barcelona, Acarigua y Cumaná — y la combinación Cumaná + una zona variable
 // (25-09-2026). No sale en el Dashboard principal ni se mezcla con los datos
 // del piloto. El cálculo vive en src/lib/bqto-completo.ts.
@@ -48,7 +46,6 @@ const MESES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "O
 
 const kg = (n: number) => n.toLocaleString("es-VE", { maximumFractionDigits: 0 });
 const pct = (n: number) => n.toLocaleString("es-VE", { maximumFractionDigits: 1 });
-const fecha = (iso: string | null) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : "—");
 const mes = (yyyymm: string) => `${MESES[Number(yyyymm.slice(5, 7)) - 1] ?? yyyymm} ${yyyymm.slice(0, 4)}`;
 
 const COLOR_META = "#16a34a";
@@ -117,16 +114,12 @@ function CajaReferencia({ referencia: ref }: { referencia: ReferenciaActivacion 
           <span className="text-slate-500">Panquecitas por cliente activo (promedio)</span>
           <span className="font-bold text-slate-900">{pct(ref.kgPorActivoMes)} kg/mes</span>
         </div>
-        <p className="text-xs text-slate-400">
-          La proyección no usa estos promedios: usa los de cada tipo de cliente (ver el detalle por tipo).
-        </p>
       </div>
     </div>
   );
 }
 
 function TablaDetalle({ detalle }: { detalle: Detalle }) {
-  const sinPerfil = detalle.filas.filter((f) => !f.conPerfil);
   return (
     <details className="rounded-lg border border-slate-200">
       <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-slate-900">
@@ -184,11 +177,6 @@ function TablaDetalle({ detalle }: { detalle: Detalle }) {
             ))}
           </tbody>
         </table>
-        {sinPerfil.length > 0 && (
-          <p className="text-xs text-slate-400 mt-2">
-            Sin perfil = el tipo no está en la cartera del piloto, así que no hay con qué proyectarlo y queda en 0.
-          </p>
-        )}
       </div>
     </details>
   );
@@ -202,9 +190,6 @@ function VistaResumen({
   escenarios,
   detalles,
   gigantes,
-  umbralGiganteMes,
-  notaPromedios,
-  notaProyeccion,
 }: {
   nombre: string;
   r: BqtoResumen;
@@ -213,13 +198,8 @@ function VistaResumen({
   escenarios: Escenario[];
   detalles: Detalle[];
   gigantes: ClienteZona[];
-  umbralGiganteMes: number;
-  /** Cómo se calcularon los promedios, bajo las tarjetas mensual y diaria. */
-  notaPromedios: { mes: string; dia: string };
-  notaProyeccion: string;
 }) {
   const maxBarra = Math.max(0, ...escenarios.flatMap(({ e }) => [e.metaMes, e.kgMes]));
-  const tiposNoFoco = r.porTipo.filter((t) => !t.foco);
   const metaGigantesMes = gigantes.reduce((s, c) => s + c.panMes, 0) * META_PCT;
   const metaTotalMes = r.promedioMesKg * META_PCT;
 
@@ -228,25 +208,16 @@ function VistaResumen({
       {/* ── 1. Venta de Harina PAN ───────────────────────────────── */}
       <div className="grid gap-4 md:grid-cols-3">
         <KpiCard
-          title={`Venta 3 meses · ${nombre}`}
+          title={`Harina PAN del año de referencia · ${nombre}`}
           value={`${kg(r.totalKg)} kg`}
-          annotation={`${pct(r.totalKg / 1000)} Ton · ${r.clientes.toLocaleString("es-VE")} clientes`}
-          subtitle={`Harina PAN · ${fecha(r.desde)} a ${fecha(r.hasta)}`}
+          annotation={[
+            `${mes(r.desde)} a ${mes(r.hasta)}`,
+            `${pct(r.totalKg / 1000)} Ton · ${r.clientes.toLocaleString("es-VE")} clientes`,
+          ]}
           product="pan"
         />
-        <KpiCard
-          title="Venta promedio mensual"
-          value={`${kg(r.promedioMesKg)} kg`}
-          annotation={r.porMes.map((m) => `${mes(m.mes)}: ${kg(m.kg)} kg`)}
-          subtitle={notaPromedios.mes}
-          product="pan"
-        />
-        <KpiCard
-          title="Venta promedio diaria"
-          value={`${kg(r.promedioDiaKg)} kg`}
-          subtitle={notaPromedios.dia}
-          product="pan"
-        />
+        <KpiCard title="Proxy mensual" value={`${kg(r.promedioMesKg)} kg`} product="pan" />
+        <KpiCard title="Proxy por día hábil" value={`${kg(r.promedioDiaKg)} kg`} product="pan" />
       </div>
 
       {/* ── 2. Meta del 4% ───────────────────────────────────────── */}
@@ -285,14 +256,6 @@ function VistaResumen({
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-400">
-            Segmentos foco = todos los tipos de cliente menos {TIPOS_NO_FOCO.join(", ")} (el archivo no trae el
-            segmento de la cartera, así que el corte se hace por tipo de cliente).
-            {tiposNoFoco.length > 0 &&
-              ` Quedan fuera: ${tiposNoFoco
-                .map((t) => `${t.tipo} (${t.clientes.toLocaleString("es-VE")} clientes, ${kg(t.kg)} kg)`)
-                .join(" · ")}.`}
-          </p>
         </CardContent>
       </Card>
 
@@ -334,11 +297,6 @@ function VistaResumen({
                 </tbody>
               </table>
             </div>
-            <p className="text-xs text-slate-400">
-              Gigante = compra más Harina PAN al mes que el mayor cliente de la cartera del piloto en un mes (
-              {kg(umbralGiganteMes)} kg). No hay nadie en el piloto con quien compararlos, así que la proyección se
-              muestra con y sin ellos.
-            </p>
           </CardContent>
         </Card>
       )}
@@ -431,14 +389,6 @@ function VistaResumen({
             ))}
           </div>
 
-          <p className="text-xs text-slate-400">
-            Escenario: cada tipo de cliente de la zona se activa en el MISMO % en que está activado hoy ese tipo en el
-            piloto, y cada cliente activado compra lo que compra hoy un cliente activo de ese tipo. Por tipo: clientes
-            del tipo × su % de activación en el piloto (activos ÷ cartera del tipo) × kg de Panquecitas al mes por
-            cliente activo del tipo. {notaProyeccion} Los kg por cliente activo cuentan a cada cliente desde su primera compra hasta el último Radar (
-            {fecha(referencias[0]?.corte ?? null)}), en meses de {DIAS_HABILES_MES} días hábiles. La meta es el 4% de
-            la Harina PAN mensual de esa misma población.
-          </p>
         </CardContent>
       </Card>
     </>
@@ -452,22 +402,29 @@ export default async function CiudadesCompletasPage({
 }) {
   await requireDashboardRole("DIENN");
 
+  // El perfil de la cartera se mide sobre todo lo transcurrido del MVP.
+  fijarRango(rangoPorDefecto());
+
   const { ciudad: param, con: paramCon } = await searchParams;
   const vista: Vista = param === "ambas" ? "ambas" : esCiudadCompleta(param) ? param : "barquisimeto";
   // Zona que acompaña a Cumaná en la combinación.
   const con: CiudadCompleta =
     esCiudadCompleta(paramCon) && ZONAS_VARIABLES.includes(paramCon) ? paramCon : "barquisimeto";
 
-  const [{ filas, error }, { referencias: refs, umbralGiganteMes }] = await Promise.all([
-    getBqto3MFilas(),
+  // Solo se leen las filas de las ciudades que se muestran: el proxy de una
+  // ciudad completa son decenas de miles de filas.
+  const visibles: CiudadCompleta[] = vista === "ambas" ? [CIUDAD_FIJA, con] : [vista];
+  const [{ referencias: refs, umbralGiganteMes }, conProxy, ...filasVisibles] = await Promise.all([
     getPerfilPiloto(),
+    getCiudadesConProxy(),
+    ...visibles.map(getHarinaPanCiudad),
   ]);
-  const filasPorCiudad = Object.fromEntries(
-    CIUDADES.map((c) => [c, filas.filter((f) => f.ciudad === c)])
-  ) as Record<CiudadCompleta, BqtoFila[]>;
-  const resumenes = Object.fromEntries(
-    CIUDADES.map((c) => [c, resumenBqto(filasPorCiudad[c])])
-  ) as Record<CiudadCompleta, BqtoResumen | null>;
+  const filasPorCiudad: Partial<Record<CiudadCompleta, BqtoFila[]>> = Object.fromEntries(
+    visibles.map((c, i) => [c, filasVisibles[i]])
+  );
+  const resumenes: Partial<Record<CiudadCompleta, BqtoResumen | null>> = Object.fromEntries(
+    visibles.map((c, i) => [c, resumenBqto(filasVisibles[i])])
+  );
 
   // El perfil "propio" de una ciudad: el de su sector piloto si lo tiene; si
   // no, el del piloto total (DIENN, 25-09-2026).
@@ -490,9 +447,9 @@ export default async function CiudadesCompletasPage({
   let contenido: React.ReactNode;
   if (vista === "ambas") {
     const combo: CiudadCompleta[] = [CIUDAD_FIJA, con];
-    const cargadas = combo.filter((c) => resumenes[c] !== null);
-    const faltan = combo.filter((c) => resumenes[c] === null);
-    const r = resumenCombinado(combo.map((c) => filasPorCiudad[c]));
+    const cargadas = combo.filter((c) => resumenes[c]);
+    const faltan = combo.filter((c) => !resumenes[c]);
+    const r = resumenCombinado(combo.map((c) => filasPorCiudad[c] ?? []));
 
     // Cumaná queda fija; la otra zona se elige aquí.
     const selectorZona = (
@@ -509,7 +466,7 @@ export default async function CiudadesCompletasPage({
             }`}
           >
             {CIUDADES_COMPLETAS[z].nombre}
-            {resumenes[z] === null && <span className="ml-1 text-xs opacity-70">(sin cargar)</span>}
+            {!conProxy.has(z) && <span className="ml-1 text-xs opacity-70">(sin datos)</span>}
           </Link>
         ))}
       </div>
@@ -591,12 +548,6 @@ export default async function CiudadesCompletasPage({
               })),
             ]}
             gigantes={r.porCliente.filter((c) => esGigante(c, umbralGiganteMes))}
-            umbralGiganteMes={umbralGiganteMes}
-            notaPromedios={{
-              mes: "Suma de los promedios mensuales de cada ciudad",
-              dia: "Suma de los promedios diarios de cada ciudad (venta ÷ días con venta de su archivo)",
-            }}
-            notaProyeccion={`"Cada ciudad la suya" proyecta cada ciudad con el perfil de su sector piloto (el del piloto total si no tiene) y suma el resultado; la activación que muestra es la efectiva (activados ÷ clientes).`}
           />
         </>
       );
@@ -606,14 +557,15 @@ export default async function CiudadesCompletasPage({
     const { nombre, sector } = CIUDADES_COMPLETAS[vista];
     const referencias = sector ? [refs.total, refs[sector]] : [refs.total];
     contenido = !r ? (
-      <Card>
-        <CardHeader>
-          <CardTitle>Cargar Radar de Harina PAN de 3 meses — {nombre} completo</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Bqto3MDropzone ciudad={vista} />
-        </CardContent>
-      </Card>
+      <Alert>
+        <AlertDescription>
+          No hay Harina PAN de {nombre} en el proxy. Pon su código de categoría en Productos y sube el CSV en{" "}
+          <Link href="/proxy" className="font-medium underline underline-offset-2">
+            Carga Proxy
+          </Link>
+          .
+        </AlertDescription>
+      </Alert>
     ) : (
       <>
         <VistaResumen
@@ -636,21 +588,7 @@ export default async function CiudadesCompletasPage({
             filas: proyeccionPorTipo(r.porCliente, ref).filas,
           }))}
           gigantes={r.porCliente.filter((c) => esGigante(c, umbralGiganteMes))}
-          umbralGiganteMes={umbralGiganteMes}
-          notaPromedios={{
-            mes: `Venta de los ${r.meses} meses ÷ ${r.meses}`,
-            dia: `Venta de los ${r.meses} meses ÷ ${r.dias} días con venta`,
-          }}
-          notaProyeccion={`Volumen de ${nombre} = la suma de sus tipos de cliente, y × ${MESES_PROYECCION} para el período.`}
         />
-        <Card>
-          <CardHeader>
-            <CardTitle>Actualizar el reporte de {nombre}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Bqto3MDropzone ciudad={vista} />
-          </CardContent>
-        </Card>
       </>
     );
   }
@@ -659,17 +597,12 @@ export default async function CiudadesCompletasPage({
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Ciudades completas</h1>
-        <p className="text-slate-500 mt-1">
-          Ratios de Harina PAN de toda la ciudad, aparte del piloto: venta de 3 meses, la meta del 4% para todos los
-          clientes y para los segmentos foco, y el volumen que daría activar la ciudad completa con el perfil de hoy
-          del piloto por tipo de cliente. No afecta el Dashboard.
-        </p>
       </div>
 
       <nav className="flex flex-wrap gap-2">
         {pestanas.map((p) => {
           const activa = p.vista === vista;
-          const sinDatos = p.vista !== "ambas" && resumenes[p.vista] === null;
+          const sinDatos = p.vista !== "ambas" && !conProxy.has(p.vista);
           return (
             <Link
               key={p.vista}
@@ -681,19 +614,12 @@ export default async function CiudadesCompletasPage({
               }`}
             >
               {p.label}
-              {sinDatos && <span className="ml-1 text-xs opacity-70">(sin cargar)</span>}
+              {sinDatos && <span className="ml-1 text-xs opacity-70">(sin datos)</span>}
             </Link>
           );
         })}
       </nav>
 
-      {error && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            No se pudo leer la tabla bqto_3m_ventas ({error}). ¿Falta correr los migrations 025 y 026 en Supabase?
-          </AlertDescription>
-        </Alert>
-      )}
 
       {contenido}
     </div>

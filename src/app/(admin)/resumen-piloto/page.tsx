@@ -17,9 +17,6 @@ export default async function ResumenPilotoPage() {
     <div>
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-slate-900">Resumen del Piloto</h1>
-        <p className="text-slate-500 mt-1">
-          Estructura comercial y tandas de incorporación de la cartera, calculado en vivo contra la base de datos.
-        </p>
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 mb-6">
@@ -51,7 +48,6 @@ export default async function ResumenPilotoPage() {
           </CardHeader>
           <CardContent>
             <p className="text-3xl font-bold text-slate-900">{resumen.cantidadVendedores}</p>
-            <p className="text-xs text-slate-400 mt-1">Nombres distintos en la columna &quot;Asesor Encargado&quot;.</p>
           </CardContent>
         </Card>
 
@@ -61,21 +57,15 @@ export default async function ResumenPilotoPage() {
           </CardHeader>
           <CardContent>
             <p className="text-3xl font-bold text-slate-900">{resumen.franquiciados}</p>
-            <p className="text-xs text-slate-400 mt-1">
-              Modelo indirecto de Cumaná (14-08 y 08-09). No cuentan como PDV, solo Pedido/Facturado.
-            </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-slate-500">Franquiciados — Cabudare</CardTitle>
+            <CardTitle className="text-sm font-medium text-slate-500">Franquiciados — Barquisimeto</CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-3xl font-bold text-slate-900">{resumen.distribuidorasIntermediarias}</p>
-            <p className="text-xs text-slate-400 mt-1">
-              Modelo indirecto de Barquisimeto Este, grupo W05 (01-09). Mismo tratamiento: no cuentan como PDV.
-            </p>
           </CardContent>
         </Card>
       </div>
@@ -83,10 +73,6 @@ export default async function ResumenPilotoPage() {
       <Card className="mb-6">
         <CardHeader>
           <CardTitle>Composición de la cartera</CardTitle>
-          <p className="text-xs text-slate-400 mt-1">
-            Sobre los {cartera.total} PDV en cartera (sin los &quot;Fuera de cartera&quot;). &quot;Mixto&quot; cuenta como
-            Directo.
-          </p>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 mb-6">
@@ -176,13 +162,6 @@ export default async function ResumenPilotoPage() {
       <Card>
         <CardHeader>
           <CardTitle>PDV por tanda de incorporación</CardTitle>
-          <p className="text-xs text-slate-400 mt-1">
-            La tanda es CUÁNDO entró el cliente a la cartera; el esquema de atención es CÓMO se le atiende
-            (Directo/Indirecto — &quot;Mixto&quot; cuenta como Directo) — son dos campos independientes. Por eso un
-            PDV &quot;Indirecto&quot; en una ciudad no siempre coincide con el tamaño de la tanda
-            &quot;Indirecto&quot; de esa ciudad: puede haber indirectos de otras tandas (p. ej. del Piloto original),
-            o PDV de esta tanda sin el esquema cargado todavía en la Cartera de Clientes.
-          </p>
         </CardHeader>
         <CardContent>
           <div className="divide-y divide-slate-100">

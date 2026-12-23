@@ -77,22 +77,9 @@ export function siguienteDiaHabil(dia: string): string {
 }
 
 /**
- * Días hábiles del período de referencia de 3 meses (mayo–julio 2026).
- *
- * Es una CONSTANTE, no un conteo derivado del archivo (decisión del usuario,
- * 26-08-2026: "el promedio de todos debe ser su venta acumulada de los tres
- * meses [...] dividido entre días hábiles (63)"). Antes cada categoría se
- * dividía entre los días hábiles del rango que de hecho traía su archivo, así
- * que Harina PAN, Margarina y Mayonesa usaban divisores distintos y sus
- * promedios no eran comparables entre sí. Un solo divisor para las tres.
+ * Días hábiles de "3 meses" (21 por mes). Es una constante, no un conteo del
+ * calendario (decisión del usuario, 26-08-2026): convierte el proxy, que es un
+ * ritmo por día hábil, en un volumen de 3 meses con el mismo multiplicador para
+ * todas las categorías.
  */
 export const DIAS_HABILES_3M = 63;
-
-/**
- * El período que cubre ese divisor. Los promedios de Harina PAN de 3 meses
- * leen SOLO estas fechas de radar_3m_ventas_dia: desde el 05-10-2026 la carga
- * "Radar 3 Meses" reemplaza solo los meses de cada archivo (se puede subir en
- * varios), así que la tabla ya no garantiza por sí sola cubrir mayo–julio.
- */
-export const PERIODO_3M_DESDE = "2026-05-01";
-export const PERIODO_3M_HASTA = "2026-07-31";

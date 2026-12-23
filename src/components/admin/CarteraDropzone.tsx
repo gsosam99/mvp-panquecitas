@@ -21,16 +21,26 @@ interface CarteraDropzoneProps {
 
 type UploadState = "idle" | "parsing" | "previewing" | "uploading" | "done";
 
-/** Resultado del cruce del archivo subido contra la cartera ya registrada. */
-interface CruceCartera {
-  /** Filas del archivo que repiten un Nº cliente de una fila anterior del mismo archivo. */
-  repetidosEnArchivo: number;
-  /** Códigos del archivo que ya existían en la cartera (actualización, no incorporación). */
-  yaEnCartera: number;
-  yaEnCarteraCodigos: string[];
-  /** De esos, los que estaban marcados "Fuera de cartera" y ahora pasan a ser cartera formal. */
-  regularizados: number;
-  regularizadosCodigos: string[];
+/** Lo que hace (o haría, si es simulación) la carga contra la cartera registrada. */
+interface ResumenCarga {
+  simulado: boolean;
+  clientes_en_archivo: number;
+  filas_repetidas_en_archivo: number;
+  se_mantienen: number;
+  altas: number;
+  reincorporados: number;
+  altas_por_oficina: Record<string, number>;
+  bajas: number;
+  bajas_codigos: string[];
+  fechas_del_archivo: number;
+  sin_sector: number;
+  con_segmento: number;
+  fecha_corte: string;
+}
+
+/** Hoy en Venezuela (UTC−4), para el valor por defecto de la fecha de corte. */
+function hoy(): string {
+  return new Date(Date.now() - 4 * 3_600_000).toISOString().slice(0, 10);
 }
 
 export function CarteraDropzone({ onCommitSuccess }: CarteraDropzoneProps) {
@@ -38,7 +48,8 @@ export function CarteraDropzone({ onCommitSuccess }: CarteraDropzoneProps) {
   const [dragOver, setDragOver] = useState(false);
   const [parseResult, setParseResult] = useState<CarteraParseResult | null>(null);
   const [fileName, setFileName] = useState("");
-  const [cruce, setCruce] = useState<CruceCartera | null>(null);
+  const [fechaCorte, setFechaCorte] = useState(hoy);
+  const [resumen, setResumen] = useState<ResumenCarga | null>(null);
 
   const parseFile = useCallback(async (file: File) => {
     if (!file.name.match(/\.(xlsx|xls)$/i)) {
@@ -71,93 +82,55 @@ export function CarteraDropzone({ onCommitSuccess }: CarteraDropzoneProps) {
     if (file) parseFile(file);
   }
 
-  async function handleCommit() {
-    if (!parseResult?.valid.length) return;
+  async function enviar(simular: boolean): Promise<ResumenCarga | null> {
+    if (!parseResult?.valid.length) return null;
+    const res = await fetch("/api/cartera-upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rows: parseResult.valid, fecha_corte: fechaCorte, simular }),
+    });
+    const data = (await res.json()) as ResumenCarga & { error?: string };
+    if (!res.ok) {
+      toast.error(data.error ?? "Error al procesar la cartera");
+      return null;
+    }
+    return data;
+  }
+
+  /** Paso 1: simula la carga para mostrar altas y bajas antes de escribir nada. */
+  async function handleRevisar() {
     setState("uploading");
     try {
-      const res = await fetch("/api/cartera-upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: parseResult.valid }),
-      });
-      const data = (await res.json()) as {
-        locations_upserted?: number;
-        sin_sector?: number;
-        con_segmento?: number;
-        nuevos_por_cohorte?: Record<string, number>;
-        fechas_sobrescritas?: number;
-        filas_repetidas_en_archivo?: number;
-        ya_en_cartera?: number;
-        ya_en_cartera_codigos?: string[];
-        regularizados_fuera_de_cartera?: number;
-        regularizados_fuera_de_cartera_codigos?: string[];
-        error?: string;
-      };
-      if (!res.ok) {
-        toast.error(data.error ?? "Error al guardar");
+      const data = await enviar(true);
+      setResumen(data);
+    } catch {
+      toast.error("Error de conexión. Intenta de nuevo.");
+    }
+    setState("previewing");
+  }
+
+  /** Paso 2: aplica la carga. */
+  async function handleCommit() {
+    setState("uploading");
+    try {
+      const data = await enviar(false);
+      if (!data) {
         setState("previewing");
         return;
       }
+      setResumen(data);
       setState("done");
-      onCommitSuccess(data.locations_upserted ?? 0, data.sin_sector ?? 0);
+      onCommitSuccess(data.clientes_en_archivo, data.sin_sector);
+      toast.success(
+        `Cartera actualizada: ${data.altas + data.reincorporados} altas y ${data.bajas} bajas al ${data.fecha_corte}`
+      );
       if (data.sin_sector) {
         toast.warning(
-          `${data.locations_upserted} localidades actualizadas · ${data.sin_sector} sin sector reconocido (no aparecerán en campo/DIENN hasta corregir "Oficina de Ventas")`
+          `${data.sin_sector} clientes con una oficina de ventas que no es de las ciudades del MVP: no aparecerán en el dashboard ni en campo.`
         );
-      } else {
-        toast.success(`${data.locations_upserted} localidades actualizadas`);
       }
-      // El ranking por segmento de DIENN depende de la columna "Segmento de
-      // Clientes 2": si el archivo no la trae, conviene avisarlo aquí y no que
-      // el gráfico aparezca vacío sin explicación.
       if (!data.con_segmento) {
-        toast.warning(
-          'Ninguna fila traía "Segmento de Clientes 2": el Ranking de Volumen por Segmento de DIENN saldrá vacío.'
-        );
-      }
-      // Clientes NUEVOS por tanda de incorporación. Hay que poder verificarlo
-      // en el momento: si "Indirecto Cumaná" sale en 0 es que el archivo no
-      // trae los grupos vendedores U27/U28, y esos PDV habrían entrado con la
-      // fecha equivocada — lo que desplaza los indicadores de todo agosto.
-      const nuevos = Object.entries(data.nuevos_por_cohorte ?? {});
-      if (nuevos.length > 0) {
-        toast.info(
-          `Clientes nuevos por tanda: ${nuevos.map(([tanda, n]) => `${tanda} ${n}`).join(" · ")}`
-        );
-      }
-      if (data.fechas_sobrescritas) {
-        toast.warning(
-          `${data.fechas_sobrescritas} clientes cambiaron de fecha de incorporación por la columna de fecha del archivo. Los indicadores históricos de esos clientes se recalculan.`
-        );
-      }
-      // Cruce contra la cartera que ya estaba. Al subir un archivo de "solo
-      // los nuevos" esta es la cifra que hay que leer: los repetidos NO se
-      // duplican (el upsert es por Nº cliente) pero tampoco son
-      // incorporaciones — conservan su fecha de incorporación original.
-      setCruce({
-        repetidosEnArchivo: data.filas_repetidas_en_archivo ?? 0,
-        yaEnCartera: data.ya_en_cartera ?? 0,
-        yaEnCarteraCodigos: data.ya_en_cartera_codigos ?? [],
-        regularizados: data.regularizados_fuera_de_cartera ?? 0,
-        regularizadosCodigos: data.regularizados_fuera_de_cartera_codigos ?? [],
-      });
-      if (data.ya_en_cartera) {
-        toast.warning(
-          `${data.ya_en_cartera} de los códigos subidos YA estaban en la cartera: se actualizó su ficha, no se contaron como incorporaciones nuevas.`
-        );
-      }
-      if (data.filas_repetidas_en_archivo) {
-        toast.warning(
-          `${data.filas_repetidas_en_archivo} filas del archivo repiten un Nº cliente que ya venía antes: se conservó la última de cada código.`
-        );
-      }
-      // Un PDV marcado "Fuera de cartera" que aparece en el archivo pasa a ser
-      // cartera formal y entra a las poblaciones/tasas. Es un cambio de
-      // universo, no una actualización de ficha: tiene que verse.
-      if (data.regularizados_fuera_de_cartera) {
-        toast.warning(
-          `${data.regularizados_fuera_de_cartera} PDV que estaban marcados "Fuera de cartera" pasan a ser cartera formal y empiezan a contar en poblaciones y tasas.`
-        );
+        toast.warning('Ninguna fila traía "Segmento de Clientes 2": el filtro de segmentos foco no va a funcionar.');
       }
     } catch {
       toast.error("Error de conexión. Intenta de nuevo.");
@@ -169,7 +142,7 @@ export function CarteraDropzone({ onCommitSuccess }: CarteraDropzoneProps) {
     setState("idle");
     setParseResult(null);
     setFileName("");
-    setCruce(null);
+    setResumen(null);
   }
 
   function getStats(rows: ParsedCarteraRow[]) {
@@ -300,13 +273,43 @@ export function CarteraDropzone({ onCommitSuccess }: CarteraDropzoneProps) {
           </div>
         )}
 
+        <div className="rounded-lg border border-slate-200 p-4 space-y-3">
+          <label className="block text-sm font-medium text-slate-900" htmlFor="cartera-fecha-corte">
+            Fecha de corte
+          </label>
+          <p className="text-xs text-slate-500">
+            El archivo debe traer la cartera completa. Los clientes nuevos cuentan desde esta fecha y los que ya no
+            vienen salen de la cartera desde esta fecha (sus ventas se conservan).
+          </p>
+          <input
+            id="cartera-fecha-corte"
+            type="date"
+            value={fechaCorte}
+            onChange={(e) => {
+              setFechaCorte(e.target.value);
+              setResumen(null);
+            }}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-200"
+          />
+          {resumen && <ResumenCartera resumen={resumen} />}
+        </div>
+
         <div className="flex justify-end gap-3">
           <Button variant="outline" onClick={handleReset} disabled={state === "uploading"}>
             Cancelar
           </Button>
-          <Button onClick={handleCommit} disabled={!parseResult.valid.length || state === "uploading"}>
-            {state === "uploading" ? "Cargando…" : `Confirmar · ${parseResult.valid.length} clientes`}
-          </Button>
+          {resumen ? (
+            <Button onClick={handleCommit} disabled={state === "uploading"}>
+              {state === "uploading" ? "Cargando…" : "Confirmar carga"}
+            </Button>
+          ) : (
+            <Button
+              onClick={handleRevisar}
+              disabled={!parseResult.valid.length || !fechaCorte || state === "uploading"}
+            >
+              {state === "uploading" ? "Revisando…" : "Revisar altas y bajas"}
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -318,59 +321,65 @@ export function CarteraDropzone({ onCommitSuccess }: CarteraDropzoneProps) {
         <div className="text-4xl mb-3">✅</div>
         <p className="font-medium text-slate-700">Carga completada</p>
       </div>
-
-      {/* Cruce contra la cartera previa. Los avisos emergentes desaparecen solos;
-          esto queda en pantalla para poder copiar los códigos repetidos y
-          revisarlos contra el archivo de origen. */}
-      {cruce && (
-        <div className="border rounded-lg p-4 text-sm text-slate-600 space-y-2 max-w-xl mx-auto">
-          <p className="font-medium text-slate-900">Cruce con la cartera que ya estaba</p>
-          <ul className="space-y-1">
-            <li>
-              Códigos que ya existían: <span className="font-medium">{cruce.yaEnCartera}</span> — se
-              actualizó su ficha y conservan su fecha de incorporación original.
-            </li>
-            <li>
-              Filas repetidas dentro del archivo:{" "}
-              <span className="font-medium">{cruce.repetidosEnArchivo}</span> — se conservó la última
-              de cada Nº cliente.
-            </li>
-            {cruce.regularizados > 0 && (
-              <li className="text-amber-600">
-                Pasaron de &quot;Fuera de cartera&quot; a cartera formal:{" "}
-                <span className="font-medium">{cruce.regularizados}</span> — ahora cuentan en
-                poblaciones y tasas.
-              </li>
-            )}
-          </ul>
-          {cruce.yaEnCarteraCodigos.length > 0 && (
-            <div>
-              <p className="text-xs text-slate-500 mt-2">
-                Códigos ya existentes (primeros {cruce.yaEnCarteraCodigos.length}):
-              </p>
-              <p className="font-mono text-xs text-slate-500 break-all">
-                {cruce.yaEnCarteraCodigos.join(" · ")}
-              </p>
-            </div>
-          )}
-          {cruce.regularizadosCodigos.length > 0 && (
-            <div>
-              <p className="text-xs text-slate-500 mt-2">
-                Códigos que estaban &quot;Fuera de cartera&quot;:
-              </p>
-              <p className="font-mono text-xs text-slate-500 break-all">
-                {cruce.regularizadosCodigos.join(" · ")}
-              </p>
-            </div>
-          )}
+      {resumen && (
+        <div className="max-w-xl mx-auto">
+          <ResumenCartera resumen={resumen} />
         </div>
       )}
-
       <div className="text-center">
         <Button variant="outline" onClick={handleReset}>
           Cargar otro archivo
         </Button>
       </div>
+    </div>
+  );
+}
+
+function ResumenCartera({ resumen }: { resumen: ResumenCarga }) {
+  const oficinas = Object.entries(resumen.altas_por_oficina);
+  return (
+    <div className="rounded-lg border border-slate-200 p-4 text-sm text-slate-600 space-y-2">
+      <p className="font-medium text-slate-900">
+        {resumen.simulado ? "Esto va a pasar" : "Esto pasó"} al {resumen.fecha_corte}
+      </p>
+      <ul className="space-y-1">
+        <li>
+          Siguen en cartera: <span className="font-medium">{resumen.se_mantienen}</span> (conservan su fecha de alta)
+        </li>
+        <li>
+          Altas nuevas: <span className="font-medium">{resumen.altas}</span>
+          {resumen.reincorporados > 0 && (
+            <>
+              {" "}· vuelven a la cartera: <span className="font-medium">{resumen.reincorporados}</span>
+            </>
+          )}
+        </li>
+        {oficinas.length > 0 && (
+          <li className="text-xs text-slate-500">
+            Altas por oficina: {oficinas.map(([o, n]) => `${o} ${n}`).join(" · ")}
+          </li>
+        )}
+        <li className={resumen.bajas > 0 ? "text-amber-700" : undefined}>
+          Bajas (no vienen en el archivo): <span className="font-medium">{resumen.bajas}</span>
+        </li>
+        {resumen.filas_repetidas_en_archivo > 0 && (
+          <li>
+            Filas repetidas en el archivo: <span className="font-medium">{resumen.filas_repetidas_en_archivo}</span>{" "}
+            (se conservó la última de cada Nº cliente)
+          </li>
+        )}
+        {resumen.fechas_del_archivo > 0 && (
+          <li>
+            Clientes con fecha de alta tomada de la columna del archivo:{" "}
+            <span className="font-medium">{resumen.fechas_del_archivo}</span>
+          </li>
+        )}
+      </ul>
+      {resumen.bajas_codigos.length > 0 && (
+        <p className="font-mono text-xs text-slate-500 break-all">
+          Bajas (primeros {resumen.bajas_codigos.length}): {resumen.bajas_codigos.join(" · ")}
+        </p>
+      )}
     </div>
   );
 }
