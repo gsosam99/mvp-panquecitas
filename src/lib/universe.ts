@@ -18,7 +18,7 @@ import type { Location } from "@/types";
 // para poder importarse también desde Client Components.
 export {
   CUMANA_SECTOR,
-  BARQUISIMETO_ESTE_SECTOR,
+  BARQUISIMETO_SECTOR,
   PILOT_SECTORS,
   SECTOR_LABELS,
   sectorGroup,
@@ -29,26 +29,20 @@ export {
 import { sectorGroup as _sectorGroup, isExcludedDistribuidor as _isExcludedDistribuidor } from "@/lib/sectors";
 
 // El universo tiene además dimensión de TIEMPO: cada cliente cuenta desde su
-// fecha_incorporacion (migration 020). getUniverseLocations() devuelve la
-// cartera completa de hoy; para cualquier cálculo por período hay que
-// recortarla con vigentesAl(universo, cierreDelBucket) — si no, los clientes
-// incorporados después entran a semanas en las que todavía no existían y
-// hunden las tasas hacia atrás. Ver src/lib/cohortes.ts.
+// fecha_incorporacion (alta) y hasta su fecha_baja, ambas fijadas por la carga
+// de la cartera. Para cualquier cálculo por período hay que recortar con
+// vigentesAl(universo, cierreDelBucket). Ver src/lib/cohortes.ts.
 export {
-  COHORTES,
-  COHORTE_PILOTO_ORIGINAL,
   COHORTE_FUERA_DE_CARTERA,
-  COHORTES_NUEVAS,
-  PILOTO_INICIO,
-  cohorteParaClienteNuevo,
-  cohortePorNombre,
+  MVP_INICIO,
+  cohorteDeAlta,
   esFueraDeCartera,
   estabaIncorporado,
   vigentesAl,
-  type Cohorte,
 } from "@/lib/cohortes";
 
 import { esFueraDeCartera as _esFueraDeCartera } from "@/lib/cohortes";
+import { fechaCorte } from "@/lib/rango";
 
 /**
  * PDVs de los sectores piloto, SIN el filtro de cartera: incluye los marcados
@@ -112,7 +106,15 @@ export const getVolumenLocations = cache(async function getVolumenLocations(): P
  */
 export async function getUniverseLocations(): Promise<Location[]> {
   const locations = await getVolumenLocations();
-  return locations.filter((l) => !_esFueraDeCartera(l.cohorte));
+  // Los dados de baja hasta el cierre del rango elegido (hoy, si no hay rango)
+  // tampoco son población. Se sacan aquí y no con vigentesAl en cada consumidor
+  // porque muchas tarjetas leen la cartera sin recortar por fecha. Con el
+  // cierre del rango, al consultar agosto-septiembre después del arranque del
+  // MVP siguen contando los clientes que eran cartera entonces.
+  const corte = fechaCorte();
+  return locations.filter(
+    (l) => !_esFueraDeCartera(l.cohorte) && !(l.fecha_baja && l.fecha_baja.slice(0, 10) <= corte)
+  );
 }
 
 interface SellInFilter {

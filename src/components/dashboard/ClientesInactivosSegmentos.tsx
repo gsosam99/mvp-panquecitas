@@ -4,11 +4,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ExportExcelButton } from "@/components/dashboard/ExportExcelButton";
-import { SEGMENTOS_SIN_ALIMENTOS } from "@/lib/segmentos";
 import type { ExcelColumn } from "@/lib/export-excel";
 import type { ActivacionAjustadaResult, InactivosSegmentoRow } from "@/lib/dienn-queries";
 
-// Dos tarjetas al cierre del dashboard (DIENN, 03-09-2026):
+// Dos tarjetas del módulo Desglose Data (DIENN, 03-09-2026):
 //
 //   1. "Clientes inactivos por segmento" — a qué segmentos pertenecen los PDV
 //      de la cartera que todavía no compran Panquecitas, cuántos son de cada
@@ -56,12 +55,6 @@ export function ClientesInactivosSegmentos({
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between space-y-0">
           <div>
             <CardTitle>Clientes Inactivos por Segmento</CardTitle>
-            <p className="text-xs text-slate-400 mt-1">
-              PDV de la cartera <span className="font-medium">sin una sola venta de Panquecitas</span> en Carga Radar,
-              agrupados por su <span className="font-medium">Segmento de Clientes 2</span>, y cuántos de ellos compran
-              Harina PAN. La columna de PAN es <span className="font-medium">informativa</span>: dice qué tan a mano
-              está ese inactivo —quien ya compra PAN mueve alimentos— pero no interviene en ningún descarte.
-            </p>
           </div>
           <ExportExcelButton
             filename={`Inactivos por segmento — ${filtroTexto}`}
@@ -94,9 +87,6 @@ export function ClientesInactivosSegmentos({
             <div className="px-4 py-2 border-b border-slate-100">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 ¿Cuántos de estos PDV venden Harina PAN?
-              </p>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Cada porcentaje es sobre su propia fila, no sobre la cartera.
               </p>
             </div>
             <Table>
@@ -189,33 +179,8 @@ export function ClientesInactivosSegmentos({
       <Card className="mb-6 print-avoid-break">
         <CardHeader>
           <CardTitle>Activación Ajustada — sin los PDV no vendibles</CardTitle>
-          <p className="text-xs text-slate-400 mt-1">
-            La activación se castiga con PDV donde no se puede vender alimentos. Acá se sacan del{" "}
-            <span className="font-medium">denominador</span> —nunca del numerador— los inactivos de esos segmentos. El
-            mismo criterio se puede superponer en el gráfico de efectividad con los botones{" "}
-            <span className="font-medium">Cumaná a escala</span> y{" "}
-            <span className="font-medium">Cabudare a escala</span>.
-          </p>
         </CardHeader>
         <CardContent>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 mb-5 text-xs text-slate-600">
-            <p className="font-semibold text-slate-700 mb-1">Un PDV se descarta si cumple las dos:</p>
-            <ol className="list-decimal ml-5 space-y-0.5">
-              <li>
-                Está <span className="font-medium">inactivo</span> — cero Radar de Panquecitas. Un cliente activo no se
-                descarta nunca, esté en el segmento que esté.
-              </li>
-              <li>
-                Su segmento es de los que <span className="font-medium">no venden alimentos</span>:{" "}
-                {SEGMENTOS_SIN_ALIMENTOS.join(" · ")}.
-              </li>
-            </ol>
-            <p className="mt-2 text-slate-500">
-              Que el PDV compre Harina PAN o no <span className="font-medium">no influye</span> en el descarte — ese
-              dato es informativo y vive en la tarjeta de arriba.
-            </p>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
             {porCiudad.map(({ label, data: d }) => (
               <div key={label} className="rounded-lg border border-slate-200 p-4">

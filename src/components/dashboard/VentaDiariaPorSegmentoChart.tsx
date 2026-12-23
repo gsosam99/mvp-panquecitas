@@ -8,7 +8,7 @@ import dynamic from "next/dynamic";
 // categorías × 2 ciudades son 112 barras. Se resuelve quitando dimensiones,
 // no apretándolas:
 //
-//   - la CIUDAD sale del gráfico y pasa a ser un corte (Total/Cumaná/Cabudare),
+//   - la CIUDAD sale del gráfico y pasa a ser un corte (Total/Cumaná/Barquisimeto),
 //   - los segmentos chicos se agrupan en "Otros" salvo que se pidan todos,
 //   - Panquecitas viene apagada: su ritmo es un orden de magnitud menor y
 //     aplasta la escala de las otras tres.

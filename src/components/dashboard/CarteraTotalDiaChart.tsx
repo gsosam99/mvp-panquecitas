@@ -357,15 +357,15 @@ const Inner = dynamic(
                 if (name === "radarKgDiaDirecto") return [formatKg(Number(value ?? 0)), "Volumen Radar — Directo"];
                 if (name === "radarKgDiaIndirecto") return [formatKg(Number(value ?? 0)), "Volumen Radar — Indirecto"];
                 if (name === "radarKgDiaCumana") return [formatKg(Number(value ?? 0)), "Volumen Radar — Cumaná"];
-                if (name === "radarKgDiaCabudare") return [formatKg(Number(value ?? 0)), "Volumen Radar — Cabudare"];
+                if (name === "radarKgDiaCabudare") return [formatKg(Number(value ?? 0)), "Volumen Radar — Barquisimeto"];
                 if (name === "efectCumanaAcum") return [`${Number(value ?? 0)}%`, "Cumaná (acum)"];
                 if (name === "efectCumanaDia") return [`${Number(value ?? 0)}%`, "Cumaná (día)"];
-                if (name === "efectCabudareAcum") return [`${Number(value ?? 0)}%`, "Cabudare (acum)"];
-                if (name === "efectCabudareDia") return [`${Number(value ?? 0)}%`, "Cabudare (día)"];
+                if (name === "efectCabudareAcum") return [`${Number(value ?? 0)}%`, "Barquisimeto (acum)"];
+                if (name === "efectCabudareDia") return [`${Number(value ?? 0)}%`, "Barquisimeto (día)"];
                 if (name === "efectCumanaEscala")
                   return [`${Number(value ?? 0)}%`, "Cumaná a escala (sin no vendibles)"];
                 if (name === "efectCabudareEscala")
-                  return [`${Number(value ?? 0)}%`, "Cabudare a escala (sin no vendibles)"];
+                  return [`${Number(value ?? 0)}%`, "Barquisimeto a escala (sin no vendibles)"];
                 if (name === "efectTotalEscala")
                   return [`${Number(value ?? 0)}%`, "Activación total a escala (segmentos foco)"];
                 if (name === "efectTotalAterrizada")
@@ -373,7 +373,7 @@ const Inner = dynamic(
                 if (name === "efectCumanaAterrizada")
                   return [`${Number(value ?? 0)}%`, "Cumaná aterrizada (cartera de hoy desde el día 1)"];
                 if (name === "efectCabudareAterrizada")
-                  return [`${Number(value ?? 0)}%`, "Cabudare aterrizada (cartera de hoy desde el día 1)"];
+                  return [`${Number(value ?? 0)}%`, "Barquisimeto aterrizada (cartera de hoy desde el día 1)"];
                 if (name === "efectDirectoAterrizada")
                   return [`${Number(value ?? 0)}%`, "Directo aterrizada (cartera de hoy desde el día 1)"];
                 if (name === "efectIndirectoAterrizada")
@@ -392,7 +392,7 @@ const Inner = dynamic(
                   : value === "radarKgDiaCumana"
                   ? "Volumen Radar — Cumaná"
                   : value === "radarKgDiaCabudare"
-                  ? "Volumen Radar — Cabudare"
+                  ? "Volumen Radar — Barquisimeto"
                   : value === "efectividad"
                   ? "Efectividad"
                   : value === "efectividadDirecto"
@@ -404,13 +404,13 @@ const Inner = dynamic(
                   : value === "efectCumanaDia"
                   ? "Cumaná (día)"
                   : value === "efectCabudareAcum"
-                  ? "Cabudare (acum)"
+                  ? "Barquisimeto (acum)"
                   : value === "efectCabudareDia"
-                  ? "Cabudare (día)"
+                  ? "Barquisimeto (día)"
                   : value === "efectCumanaEscala"
                   ? "Cumaná a escala"
                   : value === "efectCabudareEscala"
-                  ? "Cabudare a escala"
+                  ? "Barquisimeto a escala"
                   : value === "efectTotalEscala"
                   ? "Total a escala"
                   : value === "efectTotalAterrizada"
@@ -418,7 +418,7 @@ const Inner = dynamic(
                   : value === "efectCumanaAterrizada"
                   ? "Cumaná aterrizado"
                   : value === "efectCabudareAterrizada"
-                  ? "Cabudare aterrizado"
+                  ? "Barquisimeto aterrizado"
                   : value === "efectDirectoAterrizada"
                   ? "Directo aterrizado"
                   : value === "efectIndirectoAterrizada"
@@ -428,7 +428,7 @@ const Inner = dynamic(
               wrapperStyle={{ fontSize: 12 }}
             />
             {/* Barras: total del período por defecto; con los toggles se muestran los
-                desgloses por modelo (Directo/Indirecto) y/o por ciudad (Cumaná/Cabudare),
+                desgloses por modelo (Directo/Indirecto) y/o por ciudad (Cumaná/Barquisimeto),
                 apilados dentro de su propio stack. Condicionales hermanos (no un
                 Fragment) para que Recharts detecte los Bar. */}
             {!hayDesglose && (
@@ -503,7 +503,7 @@ const Inner = dynamic(
               <Bar yAxisId="kg" dataKey="radarKgDiaCabudare" stackId="ciudad" fill="#5a89b8" radius={[2, 2, 0, 0]}>
                 {/* Texto OSCURO, no blanco: el halo de las etiquetas es blanco y
                     un relleno blanco encima de un contorno blanco desaparecía —
-                    las barras de Cabudare se veían con un borrón en vez del kg. */}
+                    las barras de Barquisimeto se veían con un borrón en vez del kg. */}
                 <LabelList
                   dataKey="radarKgDiaCabudare"
                   position="center"
@@ -800,7 +800,7 @@ const Inner = dynamic(
             )}
             {/* Activación ATERRIZADA por ciudad: misma idea que la del total, cada
                 ciudad contra su cartera de hoy. Violeta claro (Cumaná) y oscuro
-                (Cabudare), punteadas como la del total. */}
+                (Barquisimeto), punteadas como la del total. */}
             {showAterrizadaCumana && (
               <Line
                 yAxisId="pct"

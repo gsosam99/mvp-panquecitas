@@ -1,14 +1,14 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/server";
 import { guardDashboardRole } from "@/lib/session";
 import {
-  PRODUCT_IDS,
   SAP_RADAR_MATERIAL_PRODUCT_MAP,
   SAP_RADAR_MATERIAL_VARIANT_MAP,
   SAP_MATERIAL_PRODUCT_MAP,
   SAP_MATERIAL_VARIANT_MAP,
 } from "@/data/catalog";
 import { mapLocationType } from "@/lib/excel-parser";
-import { isExcludedDistribuidor } from "@/lib/sectors";
+import { isExcludedDistribuidor, sectorGroup } from "@/lib/sectors";
+import { COHORTE_FUERA_DE_CARTERA } from "@/lib/cohortes";
 import type { ParsedSapRadarRow, ParsedSapFacturacionRow } from "@/types";
 
 type RadarFecha = { sap_code: string; material_code: string; fecha: string };
@@ -127,12 +127,42 @@ async function handleRadarUpload(
   batchId: string,
   fechas: RadarFecha[]
 ) {
-  // ── 1. Resolver clientes contra la cartera ya cargada (no se crean nuevos) ──
+  // ── 1. Resolver clientes contra la cartera ya cargada ──
   const uniqueByCode = new Map<string, RadarCliente>();
   for (const c of clientes) uniqueByCode.set(c.sap_code, c);
 
   const knownLocationIds = await resolveKnownLocationIds(supabase, [...uniqueByCode.keys()]);
-  const clientesFueraCartera = [...uniqueByCode.keys()].filter((c) => !knownLocationIds.has(c)).length;
+
+  // Clientes que venden en una ciudad del MVP pero no están en la cartera: se
+  // crean marcados "Fuera de cartera" para no perder sus ventas (DIENN,
+  // 17-12-2026). Quedan en el seguimiento de kg y categoría, pero fuera de los
+  // indicadores. Si después vienen en la carga de la cartera, pasan a ser
+  // cartera con la fecha de alta de esa carga. Los de otras oficinas se ignoran.
+  const nuevosFueraCartera = [...uniqueByCode.entries()]
+    .filter(([sap_code, c]) => !knownLocationIds.has(sap_code) && sectorGroup(c.oficina_venta) !== null)
+    .map(([sap_code, row]) => ({
+      sap_code,
+      name: row.client_name,
+      type: mapLocationType(row.tipo_cliente),
+      tipo_cliente: row.tipo_cliente || null,
+      esquema_atencion: row.esquema_atencion || null,
+      grupo_vendedor: row.grupo_vendedor || null,
+      region: row.region || null,
+      oficina_venta: row.oficina_venta || null,
+      zona_venta: row.zona_venta || null,
+      cohorte: COHORTE_FUERA_DE_CARTERA,
+      fecha_incorporacion: null,
+    }));
+  for (let i = 0; i < nuevosFueraCartera.length; i += 500) {
+    const { data: creados, error: crearError } = await supabase
+      .from("locations")
+      .upsert(nuevosFueraCartera.slice(i, i + 500), { onConflict: "sap_code", ignoreDuplicates: true })
+      .select("id, sap_code");
+    if (crearError) throw crearError;
+    for (const l of (creados ?? []) as { id: string; sap_code: string }[]) knownLocationIds.set(l.sap_code, l.id);
+  }
+  const clientesFueraCartera = nuevosFueraCartera.length;
+  const clientesOtrasOficinas = [...uniqueByCode.keys()].filter((c) => !knownLocationIds.has(c)).length;
 
   const locationsToRefresh = [...uniqueByCode.entries()]
     .filter(([sap_code]) => knownLocationIds.has(sap_code))
@@ -232,54 +262,44 @@ async function handleRadarUpload(
   }
   const filasNuevas = [...byDay.values()];
 
-  // ── 4. Reemplazar los MESES que trae el archivo ──────────────────────
+  // ── 4. Reemplazar el RANGO que cubre el archivo ──────────────────────
   //
-  // El export del Radar trae el PERÍODO COMPLETO de un producto para toda la
-  // cartera, así que es la única verdad de esos meses: se borra el mes entero
-  // de ese producto y se insertan las filas del archivo.
+  // DIENN baja cada día desde SAP el período completo del MVP (del día 1 al
+  // día de hoy), porque los franquiciados corrigen días anteriores y SAP ya
+  // trae esas correcciones (DIENN, 09-12-2026). Por eso el archivo es la única
+  // verdad del rango que cubre: por producto, se borra TODO lo que hay entre
+  // su primera y su última fecha y se insertan las filas del archivo.
   //
-  // El borrado NO se acota a los clientes del archivo, y esa es la parte que
-  // importa. Antes sí lo hacía, y por eso un cliente que aparecía en una carga
-  // vieja y ya no viene en el reporte —porque su venta se anuló o se corrigió—
-  // conservaba sus filas para siempre: sobrevivía a todas las recargas y
-  // sumaba de más. El total quedaba por encima del archivo sin que nada lo
-  // explicara (5,65 ton contra 5,59 del reporte del 24-08-2026).
+  // Por rango y no por día: un día que después de una corrección quedó sin
+  // ninguna venta no viene en el archivo, y por día no se limpiaría. Por rango
+  // y no por mes ni "todo el producto": lo que está fuera del archivo (p. ej.
+  // julio, si el archivo arranca el 03-08) no se toca.
   //
-  // Sigue acotado por PRODUCTO y por MES, que es lo que hace seguro el
-  // borrado: el Radar se sube en dos archivos, uno de Harina PAN y otro de
-  // Panquecitas, así que cargar uno no toca al otro; y subir septiembre no
-  // toca agosto.
-  //
-  // Supuesto explícito: el archivo cubre el mes entero. Si alguna vez se
-  // exporta un Radar recortado a unos pocos días, cargarlo borraría el resto
-  // del mes. El contador `deleted` que devuelve la carga sirve justo para
-  // notarlo: si borra mucho más de lo que inserta, algo no cuadra.
-  const mesesPorProducto = new Map<string, Set<string>>();
+  // El borrado NO se acota a los clientes del archivo: un cliente cuya venta
+  // se anuló no debe conservar sus filas (5,65 ton contra 5,59 del reporte del
+  // 24-08-2026). Cargar Harina PAN no toca Panquecitas y viceversa.
+  const rangoPorProducto = new Map<string, { desde: string; hasta: string }>();
   for (const r of filasNuevas) {
-    if (!mesesPorProducto.has(r.product_id)) mesesPorProducto.set(r.product_id, new Set());
-    mesesPorProducto.get(r.product_id)!.add(monthKey(r.date_of_sale));
-  }
-
-  let deleted = 0;
-  for (const [productId, meses] of mesesPorProducto) {
-    for (const mes of meses) {
-      const [anio, mm] = mes.split("-").map(Number);
-      const desde = `${mes}-01`;
-      // Día 0 del mes siguiente = último día de este.
-      const hasta = new Date(Date.UTC(anio, mm, 0)).toISOString().slice(0, 10);
-
-      const { data, error } = await supabase
-        .from("sap_sell_in_records")
-        .delete()
-        .eq("product_id", productId)
-        .gte("date_of_sale", desde)
-        .lte("date_of_sale", hasta)
-        .select("id");
-      if (error) throw error;
-      deleted += (data ?? []).length;
+    const dia = r.date_of_sale.slice(0, 10);
+    const rango = rangoPorProducto.get(r.product_id);
+    if (!rango) rangoPorProducto.set(r.product_id, { desde: dia, hasta: dia });
+    else {
+      if (dia < rango.desde) rango.desde = dia;
+      if (dia > rango.hasta) rango.hasta = dia;
     }
   }
-
+  let deleted = 0;
+  for (const [productId, { desde, hasta }] of rangoPorProducto) {
+    const { data, error } = await supabase
+      .from("sap_sell_in_records")
+      .delete()
+      .eq("product_id", productId)
+      .gte("date_of_sale", desde)
+      .lte("date_of_sale", hasta)
+      .select("id");
+    if (error) throw error;
+    deleted += (data ?? []).length;
+  }
   // Insert por lotes: un solo insert con miles de filas puede pasarse del
   // límite de tamaño del request.
   const LOTE_INSERT = 500;
@@ -299,11 +319,11 @@ async function handleRadarUpload(
   // correr el migration 013) o falla el insert, se registra y se sigue — la
   // carga del acumulado no se rompe.
   //
-  // REEMPLAZO, NO ACUMULACIÓN (decisión con DIENN, 18-08-2026): el reporte
-  // Radar se exporta con todo el período, así que las fechas del archivo recién
-  // cargado son la única verdad. Antes cada carga hacía upsert y nunca se
-  // borraba nada, ni siquiera al borrar el batch — las fechas de reportes
-  // corregidos seguían contando y la recompra subía sola.
+  // REEMPLAZO, NO ACUMULACIÓN (decisión con DIENN, 18-08-2026), acotado al
+  // mismo RANGO que las ventas (paso 4): dentro del rango del archivo, este es
+  // la única verdad; fuera de él no se toca nada. Antes se borraban TODAS las
+  // fechas del producto que no vinieran en el archivo, aunque las ventas solo
+  // se reemplazaban por mes, y las dos tablas podían quedar desalineadas.
   //
   // Orden a propósito: primero se insertan/marcan las nuevas y DESPUÉS se
   // borran las que quedaron de cargas anteriores. Así, si el insert falla, no
@@ -331,17 +351,20 @@ async function handleRadarUpload(
       if (fechasError) throw fechasError;
       fechasInserted = fechaRows.length;
 
-      // Todo lo que no vino en este archivo (batch anterior o filas viejas sin
-      // batch) se elimina, acotado a los productos que sí trae el archivo.
-      const productIds = [...new Set(fechaRows.map((r) => r.product_id))];
-      const { data: borradas, error: staleError } = await supabase
-        .from("radar_ventas_fechas")
-        .delete()
-        .in("product_id", productIds)
-        .or(`upload_batch_id.is.null,upload_batch_id.neq.${batchId}`)
-        .select("id");
-      if (staleError) throw staleError;
-      fechasEliminadas = (borradas ?? []).length;
+      // Dentro del rango del archivo, lo que no vino en él (batch anterior o
+      // filas viejas sin batch) se elimina, por producto.
+      for (const [productId, { desde, hasta }] of rangoPorProducto) {
+        const { data: borradas, error: staleError } = await supabase
+          .from("radar_ventas_fechas")
+          .delete()
+          .eq("product_id", productId)
+          .gte("fecha", desde)
+          .lte("fecha", hasta)
+          .or(`upload_batch_id.is.null,upload_batch_id.neq.${batchId}`)
+          .select("id");
+        if (staleError) throw staleError;
+        fechasEliminadas += (borradas ?? []).length;
+      }
     }
   } catch (fechasErr) {
     console.error("[handleRadarUpload] no se pudieron guardar las fechas de recompra (no crítico):", fechasErr);
@@ -360,6 +383,7 @@ async function handleRadarUpload(
     ceros_omitidos: cerosOmitidos,
     devoluciones,
     clientes_fuera_cartera: clientesFueraCartera,
+    clientes_otras_oficinas: clientesOtrasOficinas,
     locations_upserted: locationsUpdated,
   });
 }

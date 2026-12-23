@@ -39,7 +39,7 @@ const Inner = dynamic(
         <ResponsiveContainer width="100%" height={300}>
           <ComposedChart data={withRatio} margin={{ top: 20, right: 16, left: 0, bottom: 5 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-            <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#94a3b8" }} />
+            <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#94a3b8" }} padding={{ left: 32, right: 32 }} />
             <YAxis
               yAxisId="kg"
               hide
@@ -56,7 +56,7 @@ const Inner = dynamic(
                 if (name === "ratioCumanaAcum")
                   return [formatRatioPct(Number(value ?? 0)), "Ratio acumulado — Cumaná"];
                 if (name === "ratioCabudareAcum")
-                  return [formatRatioPct(Number(value ?? 0)), "Ratio acumulado — Cabudare"];
+                  return [formatRatioPct(Number(value ?? 0)), "Ratio acumulado — Barquisimeto"];
                 return [formatKg(Number(value ?? 0)), name === "panquecitasKg" ? "Panquecitas" : "Harina PAN"];
               }}
             />
@@ -69,7 +69,7 @@ const Inner = dynamic(
                   : value === "ratioCumanaAcum"
                   ? "Ratio acum. — Cumaná"
                   : value === "ratioCabudareAcum"
-                  ? "Ratio acum. — Cabudare"
+                  ? "Ratio acum. — Barquisimeto"
                   : "Ratio Panq/HPM"
               }
               wrapperStyle={{ fontSize: 12 }}

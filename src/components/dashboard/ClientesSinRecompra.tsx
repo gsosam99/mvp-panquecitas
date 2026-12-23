@@ -199,14 +199,7 @@ export function ClientesSinRecompra({
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between space-y-0">
         <div>
           <CardTitle>Clientes sin Recompra</CardTitle>
-          <p className="text-xs text-slate-400 mt-1">
-            PDV de la cartera que <span className="font-medium">ya compraron Panquecitas</span> y llevan{" "}
-            <span className="font-medium">{DIAS_SIN_RECOMPRA} días o más sin pedir</span> (respecto de la última
-            fecha del Radar: <span className="font-medium">{fechaCorta(data.fechaCorte)}</span>).{" "}
-            <span className="font-medium">Solo 1 compra</span> = una sola fecha Radar hace {DIAS_SIN_RECOMPRA}+ días.{" "}
-            <span className="font-medium">+2 semanas sin pedir</span> = 2 o más fechas, la última hace{" "}
-            {DIAS_SIN_RECOMPRA}+ días. Quien compró hace menos de {DIAS_SIN_RECOMPRA} días no cuenta como alerta.
-          </p>
+          <p className="text-xs text-slate-400 mt-1">Última fecha del Radar: {fechaCorta(data.fechaCorte)}</p>
         </div>
         <ExportExcelMultiButton filename={`Clientes sin recompra — ${filtroTexto}`} sheets={hojas} />
       </CardHeader>

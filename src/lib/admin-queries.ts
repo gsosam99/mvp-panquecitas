@@ -5,7 +5,7 @@ import { getUniverseLocations, vigentesAl } from "@/lib/universe";
 import { todayISO } from "@/lib/date-buckets";
 import { sectorGroup } from "@/lib/sectors";
 import { PVP_TARGETS } from "@/data/pvp-thresholds";
-import { desviado400, desviado800, type AdminPdvRow, type AdminVisitSnapshot } from "@/lib/admin-metrics";
+import { type AdminPdvRow, type AdminVisitSnapshot } from "@/lib/admin-metrics";
 import { getBcvRateLookup, precioVisitaEnUsd } from "@/lib/bcv";
 
 // ────────────────────────────────────────────────────────────────
@@ -257,42 +257,4 @@ export async function getAdminVisitHistory(): Promise<AdminVisitSnapshot[]> {
     unidadesDeposito: unidadesDepositoByVisit.get(v.id) ?? 0,
     depositAccess: v.deposit_access,
   }));
-}
-
-// ── "Índice Tienda Perfecta" ──────────────────────────────────────
-// Se conserva porque el perfil DIENN lo muestra como "Tienda Ideal"
-// (decisión #10). El dashboard de Admin ya no lo usa: sus tarjetas son
-// las cinco definidas en src/lib/admin-metrics.ts.
-
-export interface IndiceTiendaPerfectaResult {
-  pct: number;
-  cumplen: number;
-  total: number;
-}
-
-export async function getIndiceTiendaPerfecta(): Promise<IndiceTiendaPerfectaResult> {
-  const rows = await getAdminExecutionSnapshot();
-  // El denominador son las tiendas VISITADAS por los mercaderistas, no la
-  // cartera completa: los tres criterios (precio, POP, inventario en anaquel)
-  // solo se pueden observar en una visita, así que un PDV sin visita no es un
-  // incumplimiento — es un dato que no existe. Se mantiene el filtro de
-  // target400 porque sin PVP objetivo de la ciudad no hay contra qué comparar.
-  const evaluable = rows.filter((r) => r.target400 !== null && r.visitado);
-
-  let cumplen = 0;
-  for (const r of evaluable) {
-    // Aquí sí se exigen ambos precios observados: la "tienda perfecta" es un
-    // índice de ejecución completa, no la medición de precio del Bloque 1.
-    const precioOk = r.price400 !== null && r.price800 !== null && !desviado400(r) && !desviado800(r);
-    const popOk = r.popPresent === true;
-    const inventarioOk = (r.unidadesAnaquel ?? 0) > 0;
-
-    if (precioOk && popOk && inventarioOk) cumplen++;
-  }
-
-  return {
-    pct: evaluable.length > 0 ? Math.round((cumplen / evaluable.length) * 1000) / 10 : 0,
-    cumplen,
-    total: evaluable.length,
-  };
 }

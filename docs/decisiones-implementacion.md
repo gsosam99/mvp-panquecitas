@@ -145,6 +145,12 @@ lista se actualiza con el tiempo.
 
 ### Motor de Sell-Out y Mix de Producto
 
+> **Actualización 09-12-2026:** se quitaron los módulos Despachos SAP y Sell-Out de Cadenas
+> (pantallas, rutas, parsers) y el motor por rondas `computeSellOut()`, por decisión de DIENN
+> (07-12-2026). Nunca se cargaron datos en `sap_dispatches` ni en `sell_out_reportado`. El
+> dashboard sigue mostrando el Sell-Out por cliente (`getSellOutPorClienteDiff`: Radar −
+> inventario del mercaderista). Las tablas se eliminan en un paso aparte.
+
 17. **Conteo de anaquel por presentación**: el documento nuevo pide que el ejemplo del Sell-Out
     use unidades exhibidas "de 800g" específicamente, lo que choca con la decisión #5 de la ronda
     anterior (anaquel = un solo total, sin presentación). Se resolvió **sumando** dos contadores
@@ -218,6 +224,33 @@ lista se actualiza con el tiempo.
     categorías excluyentes según el historial: "Solo 1 compra" (probó y no repuso) y "+2 semanas
     sin pedir" (2+ compras y paró). Los inactivos no entran: ya están en "Clientes Inactivos por
     Segmento".
+
+## Ajustes del dashboard para el MVP de enero 2027 (DIENN, 23-12-2026)
+
+Reemplazan lo que digan los puntos anteriores sobre estas pantallas.
+
+- **Fechas:** el filtro va en la URL (`?desde=&hasta=`) y el servidor recalcula ventas e indicadores
+  con ese rango (`src/lib/rango.ts`). La cartera y las altas/bajas se miran al cierre del rango. Por
+  defecto muestra todo lo transcurrido del MVP.
+- **Archivado de agosto-septiembre:** no se borra nada. Desde el 21-01-2027 (`MVP_INICIO`) el rango
+  por defecto empieza ese día; los datos anteriores se ven eligiendo esas fechas.
+- **Proxy con Harina PAN de las mismas fechas:** el gráfico de ratio puede usar como proxy la Harina
+  PAN de la Carga Radar de los mismos clientes y días, incluidos los fines de semana. La tarjeta de
+  Panquecitas muestra un solo ratio: el que esté elegido en el gráfico.
+- **Recompra foco:** clientes de segmentos foco con compra en 2 o más días distintos ÷ clientes foco
+  con al menos una compra, dentro del rango. Reemplaza a la tarjeta "Índice Tienda Ideal".
+- **Gráficos de 3 meses sobre el proxy** (`src/lib/comparativas-proxy.ts`): "3 meses" es el proxy en
+  kg por día hábil × 63. La comparativa de portafolio usa los días hábiles del rango. El Potencial 3M
+  es el 4 % de la Harina PAN del proxy. Salen vacíos hasta poner los códigos de categoría en
+  Productos y subir el CSV.
+- **Ciudades completas:** también lee el proxy, por oficina de venta. El proxy se calcula sobre el
+  total de la ciudad y se reparte entre los clientes según su peso en el año.
+- **Desglose Data:** módulo nuevo con clientes sin recompra, inactivos por segmento, activación
+  ajustada y rotación por PDV y segmento.
+- **Facturado:** un solo módulo; se elige el producto y cada uno sigue yendo a su propia tabla.
+- **Retirados del código (las tablas siguen en la base):** Reporte de Mercaderistas, Motivos de No
+  Venta, Sell-Out cadenas, Despachos, Radar 3 Meses, Margarina y Mayonesa (Referencia y Actual) y la
+  carga de Ciudades completas.
 
 ## Qué falta confirmar con el equipo
 

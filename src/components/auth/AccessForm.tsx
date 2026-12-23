@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { IndicadorCarga } from "@/components/ui/indicador-carga";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -18,6 +19,8 @@ export function AccessForm({ perfilLabel }: AccessFormProps) {
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
   const [loading, setLoading] = useState(false);
+  // Credenciales aceptadas: el indicador queda hasta que aparece el dashboard.
+  const [entrando, setEntrando] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -30,19 +33,22 @@ export function AccessForm({ perfilLabel }: AccessFormProps) {
       });
       if (!res.ok) {
         toast.error("Credenciales incorrectas. Verifica usuario y contraseña.");
+        setLoading(false);
         return;
       }
+      setEntrando(true);
       router.push("/dashboard");
       router.refresh();
     } catch {
       toast.error("Error de conexión. Intenta de nuevo.");
-    } finally {
+      setEntrando(false);
       setLoading(false);
     }
   }
 
   return (
     <Card>
+      {entrando && <IndicadorCarga texto="Cargando el dashboard…" flotante />}
       <CardHeader>
         <CardTitle className="text-lg">Acceso · {perfilLabel}</CardTitle>
       </CardHeader>

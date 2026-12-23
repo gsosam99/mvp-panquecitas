@@ -2,7 +2,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/server";
 import { fetchAllRowsChunked } from "@/lib/supabase/fetch-all";
 import { PRODUCT_IDS } from "@/data/catalog";
 import { getUniverseLocations, vigentesAl, sectorGroup, type Sector } from "@/lib/universe";
-import { todayISO } from "@/lib/date-buckets";
+import { enHistorial, enRango, fechaCorte } from "@/lib/rango";
 import { presentacionFromVariant } from "@/lib/sellout-utils";
 import { diasHabilesEntre } from "@/lib/business-days";
 import {
@@ -240,13 +240,13 @@ function esModeloIndirecto(esquema: string | null): boolean {
 export async function getCruceInventarioRadar(): Promise<CruceInventarioRadarResult> {
   const vacio: CruceInventarioRadarResult = { filas: [], visitados: 0, visitadosSinCompraPrevia: 0 };
 
-  // Cartera vigente hoy, igual que Sell-Out por cliente.
-  const universo = vigentesAl(await getUniverseLocations(), todayISO());
+  // Cartera vigente al cierre del rango.
+  const universo = vigentesAl(await getUniverseLocations(), fechaCorte());
   if (universo.length === 0) return vacio;
   const locationIds = universo.map((l) => l.id);
 
   const supabase = createSupabaseServiceClient();
-  const [visitas, radar] = await Promise.all([
+  const [visitasTodas, radarTodo] = await Promise.all([
     fetchAllRowsChunked<VisitaCruce>(
       (lote) =>
         supabase
@@ -268,6 +268,11 @@ export async function getCruceInventarioRadar(): Promise<CruceInventarioRadarRes
     ),
   ]);
 
+  // La última visita tiene que caer en el rango elegido; la anterior y los
+  // pedidos previos son historial y pueden ser de antes (ver enHistorial).
+  const visitas = visitasTodas.filter((v) => enHistorial(v.created_at));
+  const radar = radarTodo.filter((r) => enHistorial(r.date_of_sale));
+
   // Visitas por PDV, de la más reciente a la más vieja. Se ordena por fecha y
   // no por orden de llegada: la lista viene partida en lotes y paginada por id.
   const visitasPorLoc = new Map<string, VisitaCruce[]>();
@@ -284,6 +289,7 @@ export async function getCruceInventarioRadar(): Promise<CruceInventarioRadarRes
   for (const [loc, lista] of visitasPorLoc) {
     lista.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
     const ultima = lista[0];
+    if (!enRango(ultima.created_at)) continue;
     const diaUltima = ultima.created_at.slice(0, 10);
     const anterior =
       lista.find((v) => diasHabilesPeriodo(v.created_at.slice(0, 10), diaUltima) >= PERIODO_MINIMO_DIAS) ?? null;

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { Ventas3MesesRow } from "@/lib/mavesa-queries";
+import type { Ventas3MesesRow } from "@/lib/comparativas-proxy";
 
 // Barras de Margarina, Mayonesa y Harina PAN de los últimos 3 meses
 // (referencia), por ciudad — mismo patrón visual que PortafolioPorCiudadChart
@@ -11,7 +11,7 @@ import type { Ventas3MesesRow } from "@/lib/mavesa-queries";
 
 const COLOR_POR_SECTOR: Record<string, string> = {
   cumana: "#1a65bd",
-  barquisimeto_este: "#f59e0b",
+  barquisimeto: "#f59e0b",
 };
 
 const CATEGORIAS = ["Margarina", "Mayonesa", "Harina PAN"];
@@ -56,11 +56,11 @@ const Inner = dynamic(
         data.map((row) => [row.label, categorias.reduce((s, nombre) => s + kgDe(row, nombre), 0)])
       );
 
-      // Índice con Cumaná como base 100: cuánto pesa Cabudare frente a Cumaná en
+      // Índice con Cumaná como base 100: cuánto pesa Barquisimeto frente a Cumaná en
       // cada categoría. Siempre en kg, aunque las barras estén en "% del total"
       // — es una comparación de volumen entre ciudades, no de mezcla interna.
       const cumana = data.find((r) => r.sector === "cumana");
-      const cabudare = data.find((r) => r.sector === "barquisimeto_este");
+      const cabudare = data.find((r) => r.sector === "barquisimeto");
 
       const chartData = categorias.map((nombre) => {
         const punto: Record<string, string | number | null> = { categoria: nombre };
@@ -190,14 +190,14 @@ const Inner = dynamic(
                     real == null
                       ? "s/d"
                       : `${real.toLocaleString("es-VE", { maximumFractionDigits: 1 })}% de Cumaná`,
-                    "Cabudare vs Cumaná",
+                    "Barquisimeto vs Cumaná",
                   ];
                 }
                 return [formatLabel(Number(value ?? 0)), String(name ?? "")];
               }}
             />
             <Legend
-              formatter={(value: string) => (value === "filaIndice" ? "Cabudare vs Cumaná (Cumaná = 100%)" : value)}
+              formatter={(value: string) => (value === "filaIndice" ? "Barquisimeto vs Cumaná (Cumaná = 100%)" : value)}
               wrapperStyle={{ fontSize: 12 }}
             />
             {data.map((row, i) => (
@@ -257,10 +257,10 @@ const Inner = dynamic(
                 yAxisId="idx"
                 type="linear"
                 dataKey="filaIndice"
-                stroke={COLOR_POR_SECTOR.barquisimeto_este}
+                stroke={COLOR_POR_SECTOR.barquisimeto}
                 strokeWidth={0}
                 legendType="circle"
-                dot={{ r: 5, fill: COLOR_POR_SECTOR.barquisimeto_este }}
+                dot={{ r: 5, fill: COLOR_POR_SECTOR.barquisimeto }}
                 isAnimationActive={false}
               >
                 {/* La etiqueta sale del valor REAL, no de la altura constante. */}
@@ -301,7 +301,7 @@ export function Ventas3MesesPorCiudadChart({
 }: {
   data: Ventas3MesesRow[];
   comoPct?: boolean;
-  /** Superpone la línea de Cabudare como % de Cumaná (Cumaná = 100%). */
+  /** Superpone la línea de Barquisimeto como % de Cumaná (Cumaná = 100%). */
   showIndiceCumana?: boolean;
   /** Ratio acumulado Panquecitas vs. categoría, clave `${categoría}|${sector}`. */
   ratiosPanquecitas?: Record<string, number | null>;

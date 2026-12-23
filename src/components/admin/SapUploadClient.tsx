@@ -81,8 +81,8 @@ export function SapUploadClient({ mode }: SapUploadClientProps) {
                   </p>
                 </div>
                 <p className="text-xs text-slate-400">
-                  Solo cuenta clientes ya registrados en la Cartera de Clientes. Volver a subir el mismo mes
-                  reemplaza el acumulado — no lo duplica.
+                  Solo cuenta clientes ya registrados en la Cartera de Clientes. Cada carga reemplaza todo el rango de
+                  fechas que trae el archivo (del primer al último día), sin duplicar ni tocar fechas fuera de él.
                 </p>
               </>
             ) : (

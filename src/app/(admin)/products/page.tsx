@@ -10,10 +10,9 @@ export default async function ProductsPage() {
   // Solo DIENN: Administrador ve únicamente el Dashboard.
   await requireDashboardRole("DIENN");
   const supabase = await createSupabaseServerClient();
-  const { data: products } = await supabase
-    .from("products")
-    .select("id, name, brand")
-    .order("name");
+  // categoria_sap es del migration 028: si todavía no corrió, se lee sin ella.
+  let { data: products } = await supabase.from("products").select("id, name, brand, categoria_sap").order("name");
+  if (!products) ({ data: products } = await supabase.from("products").select("id, name, brand").order("name"));
 
   const { data: variants } = await supabase
     .from("variants")
